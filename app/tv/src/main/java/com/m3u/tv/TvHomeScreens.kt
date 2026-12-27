@@ -103,10 +103,21 @@ fun TvHomeScreen(
     val favorites = remember(state.live, state.movies, state.series, state.favoriteIds) {
         state.favorites
     }
-    val rows = listOf(
+    val charts = state.charts.map { chart ->
+        Triple(
+            "$CHART${chart.service}-${chart.series}",
+            stringResource(
+                if (chart.series) string.tv_row_chart_series else string.tv_row_chart_movies,
+                chart.service,
+            ),
+            chart.titles,
+        )
+    }
+    val rows = (listOf(
         Triple("latest-movies", stringResource(string.tv_row_latest_movies), state.latestMovies),
         Triple("recent", stringResource(string.tv_row_recent), state.recent),
         Triple("latest-series", stringResource(string.tv_row_latest_series), state.latestSeries),
+    ) + charts + listOf(
         Triple("trending", stringResource(string.tv_row_trending), state.trending),
         Triple("local", stringResource(string.tv_row_local), state.local),
         Triple("favorites", stringResource(string.tv_row_favorites), favorites),
@@ -117,7 +128,7 @@ fun TvHomeScreen(
             if (state.latestMovies.isEmpty()) state.movies.take(40) else emptyList(),
         ),
         Triple("live", stringResource(string.tv_nav_live), state.live.take(40)),
-    ).filter { it.third.isNotEmpty() }
+    )).filter { it.third.isNotEmpty() }
 
     if (!state.homeReady || rows.isEmpty()) {
         TvWaiting(state)
@@ -169,6 +180,7 @@ fun TvHomeScreen(
                     id = id,
                     heading = heading,
                     titles = titles,
+                    ranked = id.startsWith(CHART),
                     favoriteIds = state.favoriteIds,
                     restoreKey = restoreKey,
                     restoreRequester = restoreRequester,
@@ -185,6 +197,7 @@ fun TvHomeScreen(
 }
 
 private const val HOME = "home"
+private const val CHART = "chart-"
 
 @Composable
 fun TvTitleSummary(

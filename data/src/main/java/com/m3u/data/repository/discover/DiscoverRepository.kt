@@ -299,22 +299,50 @@ class DiscoverRepository @Inject constructor(
                         .apply { if (apiKey.length < 64) addQueryParameter("api_key", apiKey) }
                         .build()
                     val root = getObject(publicClient, url.toString(), apiKey.takeIf { it.length >= 64 })
-                    (root?.get("results") as? JsonArray).orEmpty().mapNotNull { element ->
-                        val item = element as? JsonObject ?: return@mapNotNull null
-                        val title = item.text("title", "name") ?: return@mapNotNull null
-                        TrendingEntry(
-                            title = title,
-                            originalTitle = item.text("original_title", "original_name"),
-                            year = item.year(),
-                            plot = item.text("overview"),
-                            rating = item.rating(),
-                            backdrop = item.text("backdrop_path")
-                                ?.let { TMDB_IMAGE + it },
-                            series = item.text("name") != null && item.text("title") == null,
-                        )
-                    }
+                    root.trendingEntries(series = null)
                 }
                 .distinctBy { it.title to it.series }
+        }
+
+    /**
+     * What people are watching most on one streaming service in Brazil. TMDB ranks by popularity;
+     * the services do not publish their own Top 10 in an open form.
+     */
+    suspend fun mostWatched(
+        apiKey: String,
+        language: String,
+        provider: Int,
+        series: Boolean,
+    ): List<TrendingEntry> = withContext(Dispatchers.IO) {
+        (1..3).flatMap { page ->
+            val url = "https://api.themoviedb.org/3/discover/${if (series) "tv" else "movie"}"
+                .toHttpUrlOrNull()!!
+                .newBuilder()
+                .addQueryParameter("language", language)
+                .addQueryParameter("watch_region", "BR")
+                .addQueryParameter("with_watch_providers", provider.toString())
+                .addQueryParameter("with_watch_monetization_types", "flatrate")
+                .addQueryParameter("sort_by", "popularity.desc")
+                .addQueryParameter("page", page.toString())
+                .apply { if (apiKey.length < 64) addQueryParameter("api_key", apiKey) }
+                .build()
+            getObject(publicClient, url.toString(), apiKey.takeIf { it.length >= 64 })
+                .trendingEntries(series)
+        }
+    }
+
+    private fun JsonObject?.trendingEntries(series: Boolean?): List<TrendingEntry> =
+        (this?.get("results") as? JsonArray).orEmpty().mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            TrendingEntry(
+                title = item.text("title", "name") ?: return@mapNotNull null,
+                originalTitle = item.text("original_title", "original_name"),
+                year = item.year(),
+                plot = item.text("overview"),
+                rating = item.rating(),
+                backdrop = item.text("backdrop_path")?.let { TMDB_IMAGE + it },
+                series = series ?: (item.text("title") == null),
+            )
         }
 
     /** Uses the approximate network location, or the given fixed place when there is one. */

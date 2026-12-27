@@ -76,6 +76,7 @@ data class TvLibraryState(
     val latestMovies: List<TvTitle> = emptyList(),
     val latestSeries: List<TvTitle> = emptyList(),
     val trending: List<TvTitle> = emptyList(),
+    val charts: List<TvChart> = emptyList(),
     val local: List<TvTitle> = emptyList(),
     val recent: List<TvTitle> = emptyList(),
     val adults: List<TvTitle> = emptyList(),
@@ -101,6 +102,11 @@ enum class TvSyncStage { CHECKING, CONNECTING, CHANNELS, MOVIES, SERIES, SAVING,
 @Immutable
 data class TvSync(val stage: TvSyncStage, val percent: Int?, val count: Int = 0)
 
+/** The ten most watched titles of one streaming service that are also on the list. */
+@Immutable
+@Serializable
+data class TvChart(val service: String, val series: Boolean, val titles: List<TvTitle>)
+
 /** The home as it was last seen, so opening the app never starts from an empty screen. */
 @Serializable
 private data class TvHomeSnapshot(
@@ -109,6 +115,7 @@ private data class TvHomeSnapshot(
     val trending: List<TvTitle>,
     val local: List<TvTitle>,
     val recent: List<TvTitle>,
+    val charts: List<TvChart> = emptyList(),
 )
 
 enum class TvLoginStatus { IDLE, CHECKING, IMPORTING, INCOMPLETE, REJECTED, UNREACHABLE, FAILED }
@@ -169,6 +176,7 @@ class TvLibraryViewModel @Inject constructor(
     private var guideJob: Job? = null
     private var playlists: List<Playlist> = emptyList()
     private var trendingEntries: List<TrendingEntry> = emptyList()
+    private var chartEntries: List<Triple<String, Boolean, List<TrendingEntry>>> = emptyList()
     private val latest = java.util.concurrent.ConcurrentHashMap<String, List<LatestEntry>>()
     private val fullyLoaded = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var latestJob: Job? = null
@@ -203,6 +211,7 @@ class TvLibraryViewModel @Inject constructor(
                 trending = saved.trending,
                 local = saved.local,
                 recent = saved.recent,
+                charts = saved.charts,
             )
         }
     }
@@ -215,6 +224,7 @@ class TvLibraryViewModel @Inject constructor(
             trending = current.trending,
             local = current.local.take(ROW_LIMIT),
             recent = current.recent,
+            charts = current.charts,
         )
         runCatching { snapshotFile.writeText(json.encodeToString(snapshot)) }
     }
@@ -390,15 +400,21 @@ class TvLibraryViewModel @Inject constructor(
         (current.movies + current.series).forEach { title ->
             byName.getOrPut(title.name.searchKey()) { mutableListOf() } += title
         }
-        val matched = trendingEntries.mapNotNull { entry ->
+        fun match(entry: TrendingEntry): TvTitle? {
             val kind = if (entry.series) TvKind.SERIES else TvKind.MOVIE
             val candidates = listOfNotNull(entry.title, entry.originalTitle)
                 .flatMap { byName[it.searchKey()].orEmpty() }
                 .filter { it.kind == kind }
-            val title = candidates.firstOrNull { it.year != null && it.year == entry.year }
+            return candidates.firstOrNull { it.year != null && it.year == entry.year }
                 ?: candidates.firstOrNull { it.year == null || entry.year == null }
-            title?.let { it to entry }
-        }.distinctBy { it.first.key }
+        }
+        val matched = trendingEntries
+            .mapNotNull { entry -> match(entry)?.let { it to entry } }
+            .distinctBy { it.first.key }
+        val charts = chartEntries.mapNotNull { (service, series, entries) ->
+            val titles = entries.mapNotNull(::match).distinctBy { it.key }.take(CHART_SIZE)
+            TvChart(service, series, titles).takeIf { titles.size >= CHART_MINIMUM }
+        }
 
         _details.update { known ->
             val fromLatest = latest.entries.flatMap { (url, entries) ->
@@ -428,7 +444,9 @@ class TvLibraryViewModel @Inject constructor(
             it.copy(
                 latestMovies = newest(series = false),
                 latestSeries = newest(series = true),
-                trending = matched.map { (title, _) -> title }.take(ROW_LIMIT),
+                trending = matched.map { (title, _) -> title }.take(ROW_LIMIT)
+                    .ifEmpty { it.trending },
+                charts = charts.ifEmpty { it.charts },
                 recent = recentTitles(it, index),
             )
         }
@@ -499,7 +517,24 @@ class TvLibraryViewModel @Inject constructor(
                 apiKey = key,
                 language = Locale.getDefault().toLanguageTag(),
             )
-            if (trendingEntries.isNotEmpty()) arrangeHome()
+            chartEntries = STREAMING_SERVICES
+                .flatMap { (service, id) -> listOf(Triple(service, id, true), Triple(service, id, false)) }
+                .map { (service, id, series) ->
+                    async {
+                        Triple(
+                            service,
+                            series,
+                            discoverRepository.mostWatched(
+                                apiKey = key,
+                                language = Locale.getDefault().toLanguageTag(),
+                                provider = id,
+                                series = series,
+                            ),
+                        )
+                    }
+                }
+                .awaitAll()
+            if (state.value.organized) arrangeHome()
         }
     }
 
@@ -897,6 +932,17 @@ class TvLibraryViewModel @Inject constructor(
         const val KEY_EPISODE = "episode:"
         const val ROW_LIMIT = 40
         const val MAX_MEASURED = 5
+        const val CHART_SIZE = 10
+        const val CHART_MINIMUM = 3
+
+        /** Service numbers used by TMDB for Brazil. */
+        val STREAMING_SERVICES = listOf(
+            "Netflix" to 8,
+            "Prime Video" to 119,
+            "Disney+" to 337,
+            "HBO Max" to 1899,
+            "Globoplay" to 307,
+        )
         const val KEY_TOTAL = "last-total"
         const val KEY_FINGERPRINT = "fingerprint:"
         const val KEY_UPDATE_ON_OPEN = "update-on-open"

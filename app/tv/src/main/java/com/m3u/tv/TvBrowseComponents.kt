@@ -505,6 +505,7 @@ fun TvTitleRow(
     onFocus: (String, TvTitle) -> Unit,
     onClick: (TvTitle) -> Unit,
     onLongClick: (TvTitle) -> Unit,
+    ranked: Boolean = false,
 ) {
     Column {
         TvRowTitle(heading, Modifier.padding(start = 48.dp))
@@ -515,8 +516,10 @@ fun TvTitleRow(
                 .focusRestorer()
                 .focusGroup()
         ) {
-            itemsIndexed(titles, key = { _, title -> title.key }) { _, title ->
+            itemsIndexed(titles, key = { _, title -> title.key }) { index, title ->
                 val focusKey = "$id|${title.key}"
+                Row(verticalAlignment = Alignment.Bottom) {
+                if (ranked) TvRank(index + 1)
                 TvTitleCard(
                     title = title,
                     favorite = title.versions.any { it.id in favoriteIds },
@@ -530,9 +533,26 @@ fun TvTitleRow(
                         Modifier.width(108.dp).height(162.dp)
                     },
                 )
+                }
             }
         }
     }
+}
+
+/** The big outlined-looking number that stands beside each title of a Top 10. */
+@Composable
+private fun TvRank(position: Int) {
+    Text(
+        text = position.toString(),
+        color = TvColors.Focus,
+        fontSize = 84.sp,
+        lineHeight = 84.sp,
+        letterSpacing = (-6).sp,
+        fontWeight = FontWeight.Bold,
+        fontFamily = TvFonts.Body,
+        maxLines = 1,
+        modifier = Modifier.padding(end = 6.dp),
+    )
 }
 
 @Composable

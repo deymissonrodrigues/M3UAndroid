@@ -3,7 +3,6 @@ name: APK da TV
 on:
   push:
     branches: [ "portugues-e-tv" ]
-    paths-ignore: [ ".github/publicar.txt", ".github/workflows/publicar.yml" ]
   workflow_dispatch:
 
 permissions:
@@ -47,36 +46,9 @@ jobs:
           name: apk-tv
           if-no-files-found: error
           path: app/tv/build/outputs/published-apk/release/*.apk
-
-  telas:
-    needs: tv
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: apk-tv
-          path: apk
-      - name: Preparar o teste
+      - name: Publicar o link direto para a TV
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core > /dev/null
-          nohup python3 testing/tv-preview/server.py > /tmp/server.log 2>&1 &
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: android-tv
-          arch: x86
-          profile: tv_1080p
-          disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash testing/tv-preview/run.sh /tmp/telas "$(ls apk/*.apk | head -1)"
-      - name: Guardar as telas em um ramo separado
-        if: always()
-        run: |
-          mkdir -p /tmp/telas && cd /tmp/telas && tail -200 /tmp/server.log > server.log || true
-          git init -q -b previa-telas . && git add -A
-          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Telas do teste ${GITHUB_SHA::7}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previa-telas
+          cp app/tv/build/outputs/published-apk/release/*.apk tv.apk
+          gh release upload tv tv.apk --clobber --repo "$GITHUB_REPOSITORY"

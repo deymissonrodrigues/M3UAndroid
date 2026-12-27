@@ -195,7 +195,7 @@
     <string name="tv_settings_remove_confirm">Aperte de novo para remover</string>
     <string name="tv_settings_extensions">Extensões e status</string>
     <string name="tv_settings_credits">Clima: Open-Meteo.com (CC BY 4.0). Localização aproximada: ipwho.is.</string>
-    <string name="tv_settings_credits_tmdb">Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</string>
+    <string name="tv_settings_credits_tmdb">Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Dados de streaming: JustWatch.</string>
     <string name="tv_settings_tmdb">Chave do TMDB (opcional): cole e confirme</string>
     <string name="tv_settings_tmdb_saved">Chave do TMDB salva. Cole outra para trocar</string>
     <string name="tv_nav_adults">Adultos</string>
@@ -233,4 +233,6 @@
     <string name="tv_size_wide">16:9</string>
     <string name="tv_size_classic">4:3</string>
     <string name="tv_player_close">Fechar</string>
+    <string name="tv_row_chart_series">Top 10 séries · %1$s</string>
+    <string name="tv_row_chart_movies">Top 10 filmes · %1$s</string>
 </resources>
