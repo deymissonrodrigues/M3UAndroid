@@ -18,4 +18,12 @@
     <string name="feat_channel_dialog_dlna_devices">Dispositivos DLNA</string>
     <string name="feat_channel_dialog_choose_tracks">Escolha faixas de áudio</string>
     <string name="feat_channel_open_in_external_app">Abrir em App externo</string>
+    <string name="feat_channel_tooltip_open_panel">Abrir painel</string>
+    <string name="feat_channel_track_type_audio">Áudio</string>
+    <string name="feat_channel_track_type_video">Vídeo</string>
+    <string name="feat_channel_track_type_text">Legendas</string>
+    <string name="feat_channel_track_type_other">Outros</string>
+    <string name="feat_channel_track_unknown">Faixa desconhecida</string>
+    <string name="feat_channel_cw_position_title">Você parou em %s</string>
+    <string name="feat_channel_cw_position_button">Voltar ao início</string>
 </resources>

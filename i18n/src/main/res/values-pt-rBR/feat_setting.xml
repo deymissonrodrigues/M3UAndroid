@@ -278,4 +278,21 @@
     <string name="feat_setting_error_empty_epg">O link do EPG está vazio</string>
     <string name="feat_setting_placeholder_epg">URL do EPG</string>
     <string name="feat_setting_epg_added">Você pode associar uma playlist ao EPG</string>
+    <string name="feat_setting_colorful_background">Fundo colorido</string>
+    <string name="feat_setting_restore_schemes">Restaurar temas</string>
+    <string name="feat_setting_epg_clock_mode">Programação em formato de 12 horas</string>
+    <string name="feat_setting_compact_dimension">Layout compacto</string>
+    <string name="feat_setting_randomly_in_favourite">Aleatório somente nos favoritos</string>
+    <string name="feat_setting_codec_pack">Componentes de decodificação</string>
+    <string name="feat_setting_codec_pack_status">Status do componente</string>
+    <string name="feat_setting_codec_pack_installed">Instalado</string>
+    <string name="feat_setting_codec_pack_not_installed">Não instalado</string>
+    <string name="feat_setting_codec_pack_id">Versão do componente</string>
+    <string name="feat_setting_codec_pack_abi">ABI do dispositivo</string>
+    <string name="feat_setting_codec_pack_abi_unknown">Desconhecida</string>
+    <string name="feat_setting_codec_pack_error">Erro no download</string>
+    <string name="feat_setting_codec_pack_download">Baixar</string>
+    <string name="feat_setting_codec_pack_verify">Verificar novamente</string>
+    <string name="feat_setting_codec_pack_refresh">Atualizar</string>
+    <string name="feat_setting_codec_pack_delete">Excluir componentes baixados</string>
 </resources>

@@ -13,4 +13,10 @@
     <string name="data_worker_restore_notification_title">Restaurando</string>
     <string name="data_worker_restore_notification_channel_name">Restauração</string>
     <string name="data_worker_restore_notification_channel_description">Mostra o progresso da restauração</string>
+    <string name="data_worker_subscription_notification_channel_name">Atualizações de listas</string>
+    <string name="data_worker_subscription_notification_channel_description">Mostra o andamento da atualização das listas</string>
+    <string name="data_worker_subscription_content_completed">Concluído (+%d)</string>
+    <string name="data_worker_subscription_content_programme_progress">%d programas foram baixados</string>
+    <string name="data_worker_programme_reminder_notification_channel_name">Lembretes de programas</string>
+    <string name="data_worker_programme_reminder_notification_channel_description">Avisa sobre os próximos programas</string>
 </resources>

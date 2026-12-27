@@ -1,0 +1,37 @@
+name: APK da TV
+
+on:
+  push:
+    branches: [ "portugues-e-tv" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: "zulu"
+      - uses: gradle/actions/setup-gradle@v4
+      # Mantém a mesma assinatura entre versões, para atualizar sem desinstalar.
+      - name: Assinatura
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: tv-debug-keystore-v1
+      - name: Testar textos
+        run: ./gradlew :i18n:testDebugUnitTest
+      - name: Gerar APK
+        run: ./gradlew :app:tv:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-tv
+          if-no-files-found: error
+          path: app/tv/build/outputs/published-apk/release/*.apk
