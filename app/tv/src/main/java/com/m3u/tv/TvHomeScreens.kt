@@ -72,6 +72,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import com.m3u.data.repository.discover.GuideEntry
+import coil.compose.AsyncImage
+import androidx.tv.material3.Icon
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.aspectRatio
 import com.m3u.data.repository.discover.ContentDetails
 import com.m3u.data.repository.discover.ContentEpisode
 import com.m3u.data.repository.discover.DiscoverRepository
@@ -85,7 +95,7 @@ fun TvHomeScreen(
     memory: TvFocusMemory,
     tabs: FocusRequester,
     takeFocus: Boolean,
-    onBackdrop: (String?) -> Unit,
+    onBackdrop: (TvBackdropArt?) -> Unit,
     onNeedDetails: suspend (TvTitle) -> Unit,
     onPlay: (TvTitle, List<TvTitle>) -> Unit,
     onFavorite: (TvTitle) -> Unit,
@@ -110,9 +120,7 @@ fun TvHomeScreen(
     ).filter { it.third.isNotEmpty() }
 
     if (!state.homeReady || rows.isEmpty()) {
-        TvCenteredMessage(
-            stringResource(if (state.homeReady) string.tv_empty_section else string.tv_home_loading)
-        )
+        TvWaiting(state)
         RequestInitialFocus(takeFocus, tabs)
         return
     }
@@ -134,7 +142,7 @@ fun TvHomeScreen(
         onNeedDetails(shown)
     }
     LaunchedEffect(shown.key, information?.backdrop) {
-        onBackdrop(information?.backdrop ?: shown.cover)
+        onBackdrop(TvBackdropArt(information?.backdrop, shown.cover))
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -243,6 +251,19 @@ private fun TvMeta(text: String, color: Color) {
     )
 }
 
+/** Always says what is going on and how much is left, never just a sentence. */
+@Composable
+fun TvWaiting(state: TvLibraryState) {
+    val sync = state.sync
+    if (sync != null || !state.organized) {
+        Box(Modifier.fillMaxSize().padding(48.dp), contentAlignment = Alignment.Center) {
+            TvSyncStatus(sync ?: TvSync(TvSyncStage.ORGANIZING, 0), compact = false)
+        }
+    } else {
+        TvCenteredMessage(stringResource(string.tv_empty_section))
+    }
+}
+
 @Composable
 fun TvCenteredMessage(text: String) {
     Box(Modifier.fillMaxSize().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -257,10 +278,289 @@ fun TvCenteredMessage(text: String) {
 
 private data class TvFolder(val id: String, val name: String, val titles: List<TvTitle>)
 
+private fun tvFolders(
+    all: List<TvTitle>,
+    latest: List<TvTitle>,
+    favoriteIds: Set<Int>,
+    latestName: String,
+    favoriteName: String,
+    uhdName: String,
+    allName: String,
+): List<TvFolder> {
+    val groups = LinkedHashMap<String, MutableList<TvTitle>>()
+    all.forEach { title ->
+        title.versions.mapTo(LinkedHashSet()) { it.category }.forEach { category ->
+            if (category.isNotBlank()) groups.getOrPut(category) { mutableListOf() } += title
+        }
+    }
+    return listOf(
+        TvFolder("#latest", latestName, latest),
+        TvFolder("#favorites", favoriteName, all.filter { title ->
+            title.versions.any { it.id in favoriteIds }
+        }),
+        TvFolder("#4k", uhdName, all.filter { title ->
+            title.versions.any { it.quality == TvQuality.UHD }
+        }),
+        TvFolder("#all", allName, all),
+    ).filter { it.titles.isNotEmpty() } +
+        groups.map { (name, titles) -> TvFolder(name, name.trim(), titles) }
+}
+
+/** Folders, channels and, on the right, the channel under focus already playing. */
+@Composable
+fun TvLiveScreen(
+    state: TvLibraryState,
+    playback: TvPlayback?,
+    player: androidx.media3.common.Player?,
+    playbackState: Int,
+    guide: Pair<String, List<GuideEntry>>?,
+    memory: TvFocusMemory,
+    tabs: FocusRequester,
+    takeFocus: Boolean,
+    onPreview: (TvTitle, List<TvTitle>) -> Unit,
+    onLeave: () -> Unit,
+    onOpen: (TvTitle, List<TvTitle>) -> Unit,
+    onFavorite: (TvTitle) -> Unit,
+) {
+    val localName = stringResource(string.tv_category_local)
+    val favoriteName = stringResource(string.tv_category_favorites)
+    val allName = stringResource(string.tv_category_all)
+    val folders = remember(state.live, state.local, state.favoriteIds, localName) {
+        tvFolders(state.live, state.local, state.favoriteIds, localName, favoriteName, "", allName)
+    }
+    val leave by rememberUpdatedState(onLeave)
+    DisposableEffect(Unit) { onDispose { leave() } }
+    if (folders.isEmpty()) {
+        TvWaiting(state)
+        RequestInitialFocus(takeFocus, tabs)
+        return
+    }
+    var folderId by rememberSaveable { mutableStateOf(folders.first().id) }
+    val folder = folders.firstOrNull { it.id == folderId } ?: folders.first()
+    val restoreKey = remember { memory.get(LIVE) }
+    val restoring = remember { folder.titles.any { it.key == restoreKey } }
+    val channelRequester = remember { FocusRequester() }
+    val folderRequester = remember { FocusRequester() }
+    var current by remember { mutableStateOf(folder.titles.firstOrNull { it.key == restoreKey }) }
+    val listState = rememberLazyListState(
+        folder.titles.indexOfFirst { it.key == restoreKey }.coerceAtLeast(0)
+    )
+    RequestInitialFocus(
+        ready = takeFocus,
+        target = if (restoring) channelRequester else folderRequester,
+        fallback = tabs,
+    )
+    Row(Modifier.fillMaxSize()) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(start = 40.dp, top = 8.dp, end = 8.dp, bottom = 32.dp),
+            modifier = Modifier
+                .width(240.dp)
+                .focusRestorer(folderRequester)
+                .focusGroup()
+        ) {
+            items(folders, key = { it.id }) { entry ->
+                TvFolderRow(
+                    folder = entry,
+                    selected = entry.id == folder.id,
+                    focusRequester = folderRequester.takeIf { entry.id == folder.id },
+                    onClick = { folderId = entry.id },
+                )
+            }
+        }
+        LazyColumn(
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 12.dp, bottom = 32.dp),
+            modifier = Modifier
+                .weight(1f)
+                .focusGroup()
+        ) {
+            items(folder.titles, key = { it.key }) { title ->
+                TvChannelRow(
+                    title = title,
+                    favorite = title.best.id in state.favoriteIds,
+                    playing = playback?.title?.key == title.key,
+                    focusRequester = channelRequester.takeIf { title.key == restoreKey },
+                    onFocus = {
+                        current = title
+                        memory.save(LIVE, title.key)
+                        onPreview(title, folder.titles)
+                    },
+                    onClick = { onOpen(title, folder.titles) },
+                    onLongClick = { onFavorite(title) },
+                )
+            }
+        }
+        TvPreviewPane(
+            title = current,
+            playing = playback?.takeIf { it.preview && it.title.key == current?.key },
+            player = player,
+            playbackState = playbackState,
+            guide = guide?.takeIf { it.first == current?.key }?.second,
+            modifier = Modifier
+                .width(344.dp)
+                .padding(end = 40.dp, top = 8.dp),
+        )
+    }
+}
+
+private const val LIVE = "live"
+
+@Composable
+private fun TvChannelRow(
+    title: TvTitle,
+    favorite: Boolean,
+    playing: Boolean,
+    focusRequester: FocusRequester?,
+    onFocus: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    TvFocusTarget(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        label = title.name,
+        selected = playing,
+        focusRequester = focusRequester,
+        onFocusChange = {
+            focused = it
+            if (it) onFocus()
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    focused -> TvColors.Focus
+                    playing -> TvColors.SurfaceRaised
+                    else -> TvColors.Surface.copy(alpha = 0.5f)
+                }
+            ),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            AsyncImage(
+                model = title.cover,
+                contentDescription = null,
+                modifier = Modifier.width(46.dp).height(30.dp),
+            )
+            Text(
+                text = title.name,
+                color = if (focused) TvColors.OnFocus else TvColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (favorite) {
+                Icon(
+                    Icons.Rounded.Favorite,
+                    null,
+                    tint = if (focused) TvColors.OnFocus else TvColors.Focus,
+                    modifier = Modifier.width(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPreviewPane(
+    title: TvTitle?,
+    playing: TvPlayback?,
+    player: androidx.media3.common.Player?,
+    playbackState: Int,
+    guide: List<GuideEntry>?,
+    modifier: Modifier = Modifier,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = modifier) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(Color.Black)
+        ) {
+            if (playing != null && player != null) {
+                PlayerSurface(
+                    player = player,
+                    surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            when {
+                title == null -> TvMeta(stringResource(string.tv_preview_hint), TvColors.TextSecondary)
+                playbackState != androidx.media3.common.Player.STATE_READY || playing == null ->
+                    TvBar(null, Modifier.width(120.dp), height = 4.dp)
+            }
+        }
+        if (title == null) return@Column
+        Text(
+            text = title.name,
+            color = TvColors.TextPrimary,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = TvFonts.Body,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        TvGuide(guide)
+        TvMeta(stringResource(string.tv_preview_full), TvColors.TextMuted)
+    }
+}
+
+@Composable
+fun TvGuide(guide: List<GuideEntry>?) {
+    if (guide == null) return
+    if (guide.isEmpty()) {
+        TvMeta(stringResource(string.tv_guide_empty), TvColors.TextMuted)
+        return
+    }
+    val clock = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
+    val now = System.currentTimeMillis()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        guide.take(3).forEachIndexed { index, entry ->
+            val onNow = entry.start <= now
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TvMeta(
+                    text = clock.format(java.util.Date(entry.start)) + "  " + when {
+                        onNow -> stringResource(string.tv_guide_now)
+                        index <= 1 -> stringResource(string.tv_guide_next)
+                        else -> ""
+                    },
+                    color = if (onNow) TvColors.Focus else TvColors.TextSecondary,
+                )
+                Text(
+                    text = entry.title,
+                    color = TvColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (onNow && entry.end > entry.start) {
+                    TvBar(
+                        percent = (100 * (now - entry.start) / (entry.end - entry.start)).toInt(),
+                        height = 3.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun TvCatalogScreen(
     screen: String,
-    kind: TvKind,
+    all: List<TvTitle>,
+    latest: List<TvTitle>,
     state: TvLibraryState,
     memory: TvFocusMemory,
     tabs: FocusRequester,
@@ -268,45 +568,15 @@ fun TvCatalogScreen(
     onOpen: (TvTitle, List<TvTitle>) -> Unit,
     onFavorite: (TvTitle) -> Unit,
 ) {
-    val all = when (kind) {
-        TvKind.LIVE -> state.live
-        TvKind.MOVIE -> state.movies
-        TvKind.SERIES -> state.series
-    }
-    val latest = when (kind) {
-        TvKind.LIVE -> state.local
-        TvKind.MOVIE -> state.latestMovies
-        TvKind.SERIES -> state.latestSeries
-    }
-    val latestName = stringResource(
-        if (kind == TvKind.LIVE) string.tv_category_local else string.tv_category_latest
-    )
+    val latestName = stringResource(string.tv_category_latest)
     val favoriteName = stringResource(string.tv_category_favorites)
     val uhdName = stringResource(string.tv_category_4k)
     val allName = stringResource(string.tv_category_all)
     val folders = remember(all, latest, state.favoriteIds, latestName) {
-        val favorites = all.filter { title -> title.versions.any { it.id in state.favoriteIds } }
-        val uhd = if (kind == TvKind.LIVE) {
-            emptyList()
-        } else {
-            all.filter { title -> title.versions.any { it.quality == TvQuality.UHD } }
-        }
-        val groups = LinkedHashMap<String, MutableList<TvTitle>>()
-        all.forEach { title ->
-            title.versions.mapTo(LinkedHashSet()) { it.category }.forEach { category ->
-                if (category.isNotBlank()) groups.getOrPut(category) { mutableListOf() } += title
-            }
-        }
-        listOf(
-            TvFolder("#latest", latestName, latest),
-            TvFolder("#favorites", favoriteName, favorites),
-            TvFolder("#4k", uhdName, uhd),
-            TvFolder("#all", allName, all),
-        ).filter { it.titles.isNotEmpty() } +
-            groups.map { (name, titles) -> TvFolder(name, name.trim(), titles) }
+        tvFolders(all, latest, state.favoriteIds, latestName, favoriteName, uhdName, allName)
     }
     if (folders.isEmpty()) {
-        TvCenteredMessage(stringResource(string.tv_empty_section))
+        TvWaiting(state)
         RequestInitialFocus(takeFocus, tabs)
         return
     }
@@ -798,6 +1068,7 @@ private fun TvEpisodeRow(episode: ContentEpisode, onClick: () -> Unit) {
 @Composable
 fun TvLoginScreen(
     status: TvLoginStatus,
+    sync: TvSync?,
     onSubmit: (String, String, String) -> Unit,
 ) {
     var server by rememberSaveable { mutableStateOf("") }
@@ -842,7 +1113,12 @@ fun TvLoginScreen(
         ) {
             TvInput(
                 value = server,
-                onValueChange = { server = it },
+                onValueChange = {
+                    server = it
+                    // A pasted link fills in the rest by itself.
+                    credentialIn(it, "username")?.let { found -> username = found }
+                    credentialIn(it, "password")?.let { found -> password = found }
+                },
                 label = stringResource(string.tv_login_server),
                 focusRequester = requester,
             )
@@ -875,6 +1151,9 @@ fun TvLoginScreen(
                 TvLoginStatus.UNREACHABLE -> string.tv_login_unreachable
                 TvLoginStatus.FAILED -> string.tv_login_failed
             }
+            if (busy) {
+                TvSyncStatus(sync ?: TvSync(TvSyncStage.CONNECTING, null), compact = true)
+            }
             Box(Modifier.heightIn(min = 44.dp)) {
                 message?.let {
                     Text(
@@ -900,6 +1179,7 @@ fun TvSettingsScreen(
     onRemoveLists: () -> Unit,
     onExtensions: () -> Unit,
     onTmdbKey: (String) -> Unit,
+    onToggleUpdate: () -> Unit,
 ) {
     var tmdbKey by remember { mutableStateOf("") }
     val requester = remember { FocusRequester() }
@@ -926,6 +1206,14 @@ fun TvSettingsScreen(
             icon = Icons.Rounded.Refresh,
             focusRequester = requester,
             onClick = onRefresh,
+        )
+        state.sync?.let { TvSyncStatus(it, compact = true) }
+        TvActionButton(
+            text = stringResource(
+                if (state.updateOnOpen) string.tv_settings_update_on else string.tv_settings_update_off
+            ),
+            icon = Icons.Rounded.Refresh,
+            onClick = onToggleUpdate,
         )
         TvActionButton(
             text = if (state.weatherFixed) {
@@ -978,7 +1266,7 @@ fun TvSettingsScreen(
             if (state.tmdbEnabled) {
                 TvMeta(stringResource(string.tv_settings_credits_tmdb), TvColors.TextMuted)
             }
-            TvMeta("M3UAndroid ${BuildConfig.VERSION_NAME} · oxyroid/M3UAndroid (GPL-3.0)", TvColors.TextMuted)
+            TvMeta("TV de Deymisson ${BuildConfig.VERSION_NAME} · oxyroid/M3UAndroid (GPL-3.0)", TvColors.TextMuted)
         }
     }
 }

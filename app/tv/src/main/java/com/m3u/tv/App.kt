@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
 import com.m3u.data.repository.discover.ContentDetails
@@ -62,7 +64,9 @@ fun App(
     var opened by remember { mutableStateOf<TvTitle?>(null) }
     var addingList by rememberSaveable { mutableStateOf(false) }
     var showExtensions by rememberSaveable { mutableStateOf(false) }
-    var backdrop by remember { mutableStateOf<String?>(null) }
+    var backdrop by remember { mutableStateOf<TvBackdropArt?>(null) }
+    val guide by libraryViewModel.guide.collectAsStateWithLifecycle()
+    val playbackError by libraryViewModel.playbackError.collectAsStateWithLifecycle()
     // Tabs keep the focus when they are what changed the screen; otherwise content takes it.
     var focusContent by remember { mutableStateOf(true) }
     var loginStarted by remember { mutableStateOf(false) }
@@ -76,6 +80,8 @@ fun App(
     val playOrOpen: (TvTitle, List<TvTitle>) -> Unit = { title, queue ->
         if (title.kind == TvKind.SERIES) opened = title else libraryViewModel.play(title, queue = queue)
     }
+    // Leaving the app frees the connection, which many lists allow only once.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { libraryViewModel.stop() }
     LaunchedEffect(library.hasPlaylists) {
         if (library.hasPlaylists == true && !addingList) destination = TvDestination.Home
     }
@@ -138,7 +144,16 @@ fun App(
         val playing = playback
         val title = opened
         when {
-            playing != null -> TvPlayerScreen(
+            playing != null && !playing.preview -> TvPlayerScreen(
+                error = playbackError,
+                guide = guide?.takeIf { it.first == playing.title.key }?.second,
+                art = TvBackdropArt(details[playing.title.key]?.backdrop, playing.title.cover),
+                onRetry = libraryViewModel::retry,
+                onEpisode = { episode ->
+                    libraryViewModel.playEpisode(
+                        playing.title, playing.version, playing.episodes, episode,
+                    )
+                },
                 playback = playing,
                 player = player,
                 isPlaying = isPlaying,
@@ -151,16 +166,17 @@ fun App(
                 onNextEpisode = libraryViewModel::nextEpisode,
                 onClose = {
                     focusContent = true
-                    libraryViewModel.stop()
+                    libraryViewModel.close()
                 },
             )
 
-            library.hasPlaylists == null -> TvCenteredMessage(stringResource(string.tv_home_loading))
+            library.hasPlaylists == null -> TvWaiting(library)
 
             showExtensions -> ExtensionsPane(state, viewModel, localeTag)
 
             library.hasPlaylists == false || addingList -> TvLoginScreen(
                 status = login,
+                sync = library.sync,
                 onSubmit = libraryViewModel::submitLogin,
             )
 
@@ -172,7 +188,7 @@ fun App(
                     loaded = true
                     shown = libraryViewModel.rankVersions(title)
                 }
-                TvImmersiveBackdrop(details[title.key]?.backdrop ?: title.cover)
+                TvImmersiveBackdrop(TvBackdropArt(details[title.key]?.backdrop, title.cover))
                 TvDetailsScreen(
                     title = shown,
                     details = details[title.key],
@@ -199,11 +215,20 @@ fun App(
                         selected = destination,
                         weather = library.weather,
                         focusRequester = tabs,
+                        showAdults = library.adults.isNotEmpty(),
                         onSelect = {
                             focusContent = false
                             destination = it
                         },
                     )
+                    // Work behind the scenes never blocks the screen, it only reports here.
+                    library.sync?.takeIf { library.homeReady }?.let { sync ->
+                        TvSyncStatus(
+                            sync = sync,
+                            compact = true,
+                            modifier = Modifier.padding(start = 56.dp, bottom = 6.dp),
+                        )
+                    }
                     Box(Modifier.weight(1f)) {
                         screens.SaveableStateProvider(destination.name) {
                             BrowseDestination(
@@ -224,6 +249,23 @@ fun App(
                                 onRemoveLists = libraryViewModel::removeLists,
                                 onExtensions = { showExtensions = true },
                                 onTmdbKey = libraryViewModel::saveTmdbKey,
+                                onToggleUpdate = libraryViewModel::toggleUpdateOnOpen,
+                                live = {
+                                    TvLiveScreen(
+                                        state = library,
+                                        playback = playback,
+                                        player = player,
+                                        playbackState = playbackState,
+                                        guide = guide,
+                                        memory = memory,
+                                        tabs = tabs,
+                                        takeFocus = focusContent,
+                                        onPreview = libraryViewModel::preview,
+                                        onLeave = libraryViewModel::leavePreview,
+                                        onOpen = open,
+                                        onFavorite = libraryViewModel::toggleFavorite,
+                                    )
+                                },
                             )
                         }
                     }
@@ -233,7 +275,7 @@ fun App(
 
         // The phone pairing code only matters while setting things up, never over a film.
         val settingUp = playback == null && opened == null &&
-            (library.hasPlaylists == false || destination == TvDestination.Settings)
+            library.hasPlaylists == true && destination == TvDestination.Settings
         remoteControlCode?.takeIf { settingUp }?.let { code ->
             val displayCode = code.toString().padStart(6, '0')
             val spokenCode = displayCode.toCharArray().joinToString(separator = " ")
@@ -267,7 +309,7 @@ private fun BrowseDestination(
     memory: TvFocusMemory,
     tabs: FocusRequester,
     takeFocus: Boolean,
-    onBackdrop: (String?) -> Unit,
+    onBackdrop: (TvBackdropArt?) -> Unit,
     onNeedDetails: suspend (TvTitle) -> Unit,
     onPlayOrOpen: (TvTitle, List<TvTitle>) -> Unit,
     onOpen: (TvTitle, List<TvTitle>) -> Unit,
@@ -278,6 +320,8 @@ private fun BrowseDestination(
     onRemoveLists: () -> Unit,
     onExtensions: () -> Unit,
     onTmdbKey: (String) -> Unit,
+    onToggleUpdate: () -> Unit,
+    live: @Composable () -> Unit,
 ) {
     when (destination) {
         TvDestination.Home -> TvHomeScreen(
@@ -292,12 +336,19 @@ private fun BrowseDestination(
             onFavorite = onFavorite,
         )
 
-        TvDestination.Live, TvDestination.Movies, TvDestination.Series -> TvCatalogScreen(
+        TvDestination.Live -> live()
+
+        TvDestination.Movies, TvDestination.Series, TvDestination.Adults -> TvCatalogScreen(
             screen = destination.name,
-            kind = when (destination) {
-                TvDestination.Live -> TvKind.LIVE
-                TvDestination.Movies -> TvKind.MOVIE
-                else -> TvKind.SERIES
+            all = when (destination) {
+                TvDestination.Movies -> library.movies
+                TvDestination.Series -> library.series
+                else -> library.adults
+            },
+            latest = when (destination) {
+                TvDestination.Movies -> library.latestMovies
+                TvDestination.Series -> library.latestSeries
+                else -> emptyList()
             },
             state = library,
             memory = memory,
@@ -332,6 +383,7 @@ private fun BrowseDestination(
             onRemoveLists = onRemoveLists,
             onExtensions = onExtensions,
             onTmdbKey = onTmdbKey,
+            onToggleUpdate = onToggleUpdate,
         )
     }
 }

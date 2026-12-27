@@ -55,6 +55,25 @@ class TvCatalogTest {
     }
 
     @Test
+    fun `adult folders are recognised and ordinary ones are not`() {
+        assertTrue(movie("Qualquer", "Adultos").adult)
+        assertTrue(movie("Qualquer", "Filmes +18").adult)
+        assertFalse(movie("Top 18", "Filmes | Ação").adult)
+    }
+
+    @Test
+    fun `a large catalogue is organised quickly`() {
+        val items = List(60_000) { index ->
+            movie("Filme número $index (20${10 + index % 15}) ${if (index % 3 == 0) "4K" else "[L]"}")
+        }
+        val started = System.nanoTime()
+        val titles = groupTitles(items)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertEquals(60_000, titles.size)
+        assertTrue(millis < 5_000, "took $millis ms")
+    }
+
+    @Test
     fun `Goias stations are recognised and other states are not`() {
         assertTrue(isGoiasStation("GLOBO ANHANGUERA GOIÂNIA FHD"))
         assertTrue(isGoiasStation("SBT TV Serra Dourada"))

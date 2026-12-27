@@ -303,6 +303,22 @@ internal class PlaylistRepositoryImpl @Inject constructor(
         type: String?,
         callback: (count: Int) -> Unit
     ): Unit = PlaylistDataMaintenanceCoordinator.withExclusive {
+        PlaylistImportProgress.report(PlaylistImportStep(PlaylistImportStep.Phase.CONNECTING, 0))
+        try {
+            importXtreamLocked(title, basicUrl, username, password, type, callback)
+        } finally {
+            PlaylistImportProgress.report(null)
+        }
+    }
+
+    private suspend fun importXtreamLocked(
+        title: String,
+        basicUrl: String,
+        username: String,
+        password: String,
+        type: String?,
+        callback: (count: Int) -> Unit,
+    ) {
         val input = XtreamInput(basicUrl, username, password, type)
         val (
             liveCategories,
@@ -347,7 +363,27 @@ internal class PlaylistRepositoryImpl @Inject constructor(
                 if (requiredSeries) add(seriesPlaylistUrl)
             }
             callback(0)
+            var received = 0
+            val receivedPlaylistUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             val stagedChannels = xtreamParser.parse(input).map { current ->
+                received++
+                receivedPlaylistUrls += when (current) {
+                    is XtreamLive -> livePlaylistUrl
+                    is XtreamVod -> vodPlaylistUrl
+                    is XtreamSerial -> seriesPlaylistUrl
+                }
+                if (received % 250 == 1) {
+                    PlaylistImportProgress.report(
+                        PlaylistImportStep(
+                            phase = when (current) {
+                                is XtreamLive -> PlaylistImportStep.Phase.CHANNELS
+                                is XtreamVod -> PlaylistImportStep.Phase.MOVIES
+                                is XtreamSerial -> PlaylistImportStep.Phase.SERIES
+                            },
+                            done = received,
+                        )
+                    )
+                }
                 when (current) {
                     is XtreamLive -> StagedChannel(
                         channel = current.toChannel(
@@ -399,6 +435,12 @@ internal class PlaylistRepositoryImpl @Inject constructor(
                 callback = callback,
                 channels = stagedChannels,
             )
+            // An answer without any item is a server hiccup, never a reason to wipe the library.
+            if (staging.recordCount == 0) {
+                staging.close()
+                error("The server returned an empty catalogue")
+            }
+            var saved = 0
             try {
                 val playlistStrategy = settings[PreferencesKeys.PLAYLIST_STRATEGY]
                 database.withTransaction {
@@ -418,7 +460,10 @@ internal class PlaylistRepositoryImpl @Inject constructor(
                         currentXtreamPlaylist(title, playlistUrl)
                     }
                     requiredPlaylists.forEach { playlist ->
-                        deleteChannelsForImport(playlist.url, playlistStrategy)
+                        // A section that failed to download keeps what it had.
+                        if (playlist.url in receivedPlaylistUrls) {
+                            deleteChannelsForImport(playlist.url, playlistStrategy)
+                        }
                         playlistDao.insertOrReplace(playlist)
                     }
                     staging.forEachBatch(BUFFER_XTREAM_CAPACITY) { staged ->
@@ -438,6 +483,14 @@ internal class PlaylistRepositoryImpl @Inject constructor(
                         if (channelsToInsert.isNotEmpty()) {
                             channelDao.insertOrReplaceAll(*channelsToInsert.toTypedArray())
                         }
+                        saved += staged.size
+                        PlaylistImportProgress.report(
+                            PlaylistImportStep(
+                                phase = PlaylistImportStep.Phase.SAVING,
+                                done = saved,
+                                total = staging.recordCount,
+                            )
+                        )
                     }
                     requiredPlaylists.forEach { playlist ->
                         channelDao.deleteOrphanedMetadata(playlist.url)

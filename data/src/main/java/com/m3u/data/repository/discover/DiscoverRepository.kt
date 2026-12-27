@@ -62,6 +62,15 @@ data class ContentDetails(
     val episodes: List<ContentEpisode> = emptyList(),
 )
 
+/** The newest entries plus a fingerprint that tells whether the catalogue changed at all. */
+data class CatalogueCheck(val latest: List<LatestEntry>, val fingerprint: String)
+
+data class GuideEntry(
+    val title: String,
+    val start: Long,
+    val end: Long,
+)
+
 data class TrendingEntry(
     val title: String,
     val originalTitle: String?,
@@ -101,7 +110,7 @@ class DiscoverRepository @Inject constructor(
         explicitNulls = false
     }
     private val providerClient = providerClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
     private val publicClient = publicClient.newBuilder()
@@ -109,7 +118,19 @@ class DiscoverRepository @Inject constructor(
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    suspend fun checkAccount(input: XtreamInput): AccountCheck = withContext(Dispatchers.IO) {
+    /** Slow servers get three chances before the person is told that nothing answered. */
+    suspend fun checkAccount(input: XtreamInput): AccountCheck {
+        repeat(2) {
+            val result = checkAccountOnce(input)
+            if (result != AccountCheck.UNREACHABLE) return result
+            kotlinx.coroutines.delay(2_000)
+        }
+        return checkAccountOnce(input)
+    }
+
+    private suspend fun checkAccountOnce(
+        input: XtreamInput,
+    ): AccountCheck = withContext(Dispatchers.IO) {
         try {
             val url = XtreamParser.createInfoUrl(input.basicUrl, input.username, input.password)
             providerClient.newCall(request(url)).execute().use { response ->
@@ -135,23 +156,32 @@ class DiscoverRepository @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun isLatestStale(playlistUrl: String): Boolean = withContext(Dispatchers.IO) {
-        System.currentTimeMillis() - latestFile(playlistUrl).lastModified() > LATEST_MAX_AGE
-    }
-
     /** Streams the whole catalogue but only ever keeps the newest entries in memory. */
     @OptIn(ExperimentalSerializationApi::class)
-    suspend fun fetchLatest(playlistUrl: String): List<LatestEntry> = withContext(Dispatchers.IO) {
+    suspend fun checkCatalogue(playlistUrl: String): CatalogueCheck = withContext(Dispatchers.IO) {
         val input = XtreamInput.decodeFromPlaylistUrlOrNull(playlistUrl)
-            ?: return@withContext emptyList()
+            ?: return@withContext CatalogueCheck(emptyList(), "")
         val series = input.type == XtreamInput.TYPE_SERIES
-        val url = actionUrl(input, if (series) "get_series" else "get_vod_streams")
+        val live = input.type == XtreamInput.TYPE_LIVE
+        val url = actionUrl(
+            input,
+            when {
+                series -> "get_series"
+                live -> "get_live_streams"
+                else -> "get_vod_streams"
+            },
+        )
+        var count = 0
+        var digest = 0L
         val newest = PriorityQueue<LatestEntry>(compareBy { it.added })
         providerClient.newCall(request(url)).execute().use { response ->
             check(response.isSuccessful) { "Catalogue request failed: ${response.code}" }
             checkNotNull(response.body).byteStream().use { stream ->
                 json.decodeToSequence<JsonObject>(stream).forEach { item ->
                     val id = item.text(if (series) "series_id" else "stream_id") ?: return@forEach
+                    count++
+                    digest += (id + item.text("name").orEmpty()).hashCode().toLong()
+                    if (live) return@forEach
                     val added = item.text(if (series) "last_modified" else "added")
                         ?.toLongOrNull() ?: 0L
                     if (newest.size < LATEST_LIMIT || added > (newest.peek()?.added ?: 0L)) {
@@ -169,9 +199,67 @@ class DiscoverRepository @Inject constructor(
                 }
             }
         }
-        newest.sortedByDescending { it.added }.also { entries ->
-            runCatching { latestFile(playlistUrl).writeText(json.encodeToString(entries)) }
+        val latest = newest.sortedByDescending { it.added }
+        if (!live) runCatching { latestFile(playlistUrl).writeText(json.encodeToString(latest)) }
+        CatalogueCheck(latest = latest, fingerprint = "$count:$digest")
+    }
+
+    /** What is on now and next on a live channel, when the provider has a guide. */
+    suspend fun guide(playlistUrl: String, streamId: String): List<GuideEntry> =
+        withContext(Dispatchers.IO) {
+            val input = XtreamInput.decodeFromPlaylistUrlOrNull(playlistUrl)
+                ?: return@withContext emptyList()
+            val url = actionUrl(input, "get_short_epg", "stream_id" to streamId, "limit" to 4)
+            val now = System.currentTimeMillis()
+            (getObject(providerClient, url)?.get("epg_listings") as? JsonArray)
+                .orEmpty()
+                .mapNotNull { element ->
+                    val item = element as? JsonObject ?: return@mapNotNull null
+                    GuideEntry(
+                        title = item.text("title")?.decodedText() ?: return@mapNotNull null,
+                        start = item.text("start_timestamp")?.toLongOrNull()?.times(1000)
+                            ?: return@mapNotNull null,
+                        end = item.text("stop_timestamp")?.toLongOrNull()?.times(1000)
+                            ?: return@mapNotNull null,
+                    )
+                }
+                .filter { it.end > now }
+                .sortedBy { it.start }
         }
+
+    /** Fills in what the provider did not send: plot, score and full-size art. */
+    suspend fun lookup(
+        apiKey: String,
+        language: String,
+        name: String,
+        year: String?,
+        series: Boolean,
+    ): ContentDetails? = withContext(Dispatchers.IO) {
+        fun search(withYear: Boolean): JsonObject? {
+            val url = "https://api.themoviedb.org/3/search/${if (series) "tv" else "movie"}"
+                .toHttpUrlOrNull()!!
+                .newBuilder()
+                .addQueryParameter("language", language)
+                .addQueryParameter("query", name)
+                .apply {
+                    if (withYear) {
+                        addQueryParameter(if (series) "first_air_date_year" else "year", year)
+                    }
+                    if (apiKey.length < 64) addQueryParameter("api_key", apiKey)
+                }
+                .build()
+            val root = getObject(publicClient, url.toString(), apiKey.takeIf { it.length >= 64 })
+            return (root?.get("results") as? JsonArray)?.firstOrNull() as? JsonObject
+        }
+        val item = (if (year != null) search(true) else null)
+            ?: search(false)
+            ?: return@withContext null
+        ContentDetails(
+            plot = item.text("overview"),
+            rating = item.rating(),
+            year = item.year(),
+            backdrop = item.text("backdrop_path")?.let { TMDB_IMAGE + it },
+        )
     }
 
     suspend fun details(playlistUrl: String, id: String): ContentDetails? =
@@ -221,7 +309,7 @@ class DiscoverRepository @Inject constructor(
                             plot = item.text("overview"),
                             rating = item.rating(),
                             backdrop = item.text("backdrop_path")
-                                ?.let { "https://image.tmdb.org/t/p/w1280$it" },
+                                ?.let { TMDB_IMAGE + it },
                             series = item.text("name") != null && item.text("title") == null,
                         )
                     }
@@ -316,8 +404,8 @@ class DiscoverRepository @Inject constructor(
     companion object {
         const val FALLBACK_CITY = "Senador Canedo"
         private val FALLBACK_PLACE = Place(FALLBACK_CITY, -16.7084, -49.0914)
+        private const val TMDB_IMAGE = "https://image.tmdb.org/t/p/original"
         private const val LATEST_LIMIT = 160
-        private val LATEST_MAX_AGE = TimeUnit.HOURS.toMillis(3)
     }
 }
 
@@ -327,6 +415,12 @@ private fun JsonObject.text(vararg keys: String): String? = keys.firstNotNullOfO
         ?.trim()
         ?.takeIf { it.isNotEmpty() && it != "null" }
 }
+
+/** Xtream guides carry their titles in Base64, though a few servers send them plain. */
+private fun String.decodedText(): String = runCatching {
+    String(android.util.Base64.decode(this, android.util.Base64.DEFAULT), Charsets.UTF_8)
+        .takeIf { decoded -> decoded.isNotBlank() && '\uFFFD' !in decoded }
+}.getOrNull() ?: this
 
 private fun JsonObject.image(key: String): String? = when (val value = this[key]) {
     is JsonArray -> value.firstNotNullOfOrNull { element ->

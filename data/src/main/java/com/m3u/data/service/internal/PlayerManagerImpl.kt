@@ -390,7 +390,7 @@ class PlayerManagerImpl @Inject constructor(
             )
         }
         val extractorsFactory = DefaultExtractorsFactory().setTsExtractorFlags(
-            FLAG_ALLOW_NON_IDR_KEYFRAMES and FLAG_DETECT_ACCESS_UNITS
+            FLAG_ALLOW_NON_IDR_KEYFRAMES or FLAG_DETECT_ACCESS_UNITS
         )
         val mediaExtractor = MediaExtractorCompat(extractorsFactory, dataSourceFactory)
         val mediaSourceFactory = when (mimeType) {
@@ -686,6 +686,10 @@ class PlayerManagerImpl @Inject constructor(
             }
         }
 
+    private val defaultUserAgent: String by lazy {
+        androidx.media3.common.util.Util.getUserAgent(context, "M3UAndroid")
+    }
+
     private val renderersFactory: RenderersFactory by lazy {
         Codecs.createRenderersFactory(context)
     }
@@ -698,6 +702,7 @@ class PlayerManagerImpl @Inject constructor(
                     .setTunnelingEnabled(tunneling)
                     .setPreferredAudioLanguage(java.util.Locale.getDefault().language)
                     .setPreferredTextLanguage(java.util.Locale.getDefault().language)
+                    .setSelectUndeterminedTextLanguage(true)
             )
         }
     }
@@ -718,8 +723,9 @@ class PlayerManagerImpl @Inject constructor(
         } else {
             okHttpClient
         }
+        // Some servers refuse clients that do not say what they are.
         val upstream = OkHttpDataSource.Factory(client)
-            .setUserAgent(userAgent)
+            .setUserAgent(userAgent ?: defaultUserAgent)
         if (!providerPlayback) {
             upstream.setDefaultRequestProperties(requestHeaders)
         }
@@ -819,15 +825,15 @@ class PlayerManagerImpl @Inject constructor(
                     }
                 }
 
-                PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
-                    playbackException.value = exception
-                    closeProviderSessionForGenerationAsync(
-                        generation = generation,
-                        reason = ProviderPlaybackCloseReason.PLAYBACK_FAILED,
-                    )
-                }
-
                 else -> {
+                    if (
+                        exception != null &&
+                        !activeProviderPlayback &&
+                        exception.errorCode in IO_ERRORS &&
+                        retryAfterNetworkFailure(generation)
+                    ) {
+                        return@runIfCurrent
+                    }
                     if (exception != null) {
                         timber.e(exception, PlaybackException.getErrorCodeName(exception.errorCode))
                         closeProviderSessionForGenerationAsync(
@@ -838,6 +844,44 @@ class PlayerManagerImpl @Inject constructor(
                     playbackException.value = exception
                 }
             }
+        }
+    }
+
+    private var retryGeneration = -1L
+    private var retryCount = 0
+
+    /**
+     * Slow or crowded servers often fail the first request and answer the next one. After that, a
+     * live channel gets one more chance through its HLS address, which many servers also offer.
+     */
+    private fun retryAfterNetworkFailure(generation: Long): Boolean {
+        if (retryGeneration != generation) {
+            retryGeneration = generation
+            retryCount = 0
+        }
+        retryCount++
+        val url = chain.url
+        val hls = url
+            .takeIf { "/live/" in it && it.endsWith(".ts") }
+            ?.let { it.removeSuffix(".ts") + ".m3u8" }
+        return when {
+            retryCount <= MAX_NETWORK_RETRIES -> {
+                mainCoroutineScope.launch {
+                    delay((retryCount * 1500L))
+                    playerForGeneration(generation)?.prepare()
+                }
+                true
+            }
+
+            hls != null -> {
+                chain = MimetypeChain.Trying(hls, MimeTypes.APPLICATION_M3U8)
+                mainCoroutineScope.launch {
+                    tryPlay(generation = generation, url = hls, applyContinueWatching = false)
+                }
+                true
+            }
+
+            else -> false
         }
     }
 
@@ -1182,6 +1226,16 @@ class PlayerManagerImpl @Inject constructor(
 fun VideoSize.toRect(): Rect {
     return Rect(0, 0, width, height)
 }
+
+private const val MAX_NETWORK_RETRIES = 2
+
+private val IO_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+)
 
 private data class PlaybackStateEvent(
     val generation: Long,

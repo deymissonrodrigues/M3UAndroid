@@ -1,6 +1,7 @@
 package com.m3u.tv
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
@@ -48,6 +49,7 @@ enum class TvDestination(
     Movies(Icons.Rounded.Movie),
     Series(Icons.Rounded.VideoLibrary),
     Favorites(Icons.Rounded.Favorite),
+    Adults(Icons.Rounded.Block),
     Search(Icons.Rounded.Search),
     Settings(Icons.Rounded.Settings)
 }

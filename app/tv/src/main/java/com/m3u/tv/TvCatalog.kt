@@ -3,6 +3,7 @@ package com.m3u.tv
 import androidx.compose.runtime.Immutable
 import java.text.Normalizer
 import java.util.Locale
+import kotlinx.serialization.Serializable
 
 enum class TvKind { LIVE, MOVIE, SERIES }
 
@@ -15,6 +16,7 @@ enum class TvQuality(val label: String?, internal val score: Int) {
 }
 
 @Immutable
+@Serializable
 data class TvItem(
     val id: Int,
     val rawTitle: String,
@@ -28,6 +30,9 @@ data class TvItem(
     val quality: TvQuality,
     val subtitled: Boolean,
     val cinemaRecording: Boolean,
+    /** The number the server knows it by. Unlike [id], it survives a list refresh. */
+    val streamId: String,
+    val adult: Boolean = false,
 ) {
     /** Portuguese audio wins over resolution, and cinema recordings always come last. */
     val score: Int
@@ -36,6 +41,7 @@ data class TvItem(
 
 /** One movie, series or channel, with every version the provider has of it, best first. */
 @Immutable
+@Serializable
 data class TvTitle(
     val key: String,
     val name: String,
@@ -46,8 +52,10 @@ data class TvTitle(
     val best: TvItem get() = versions.first()
     val cover: String? get() = versions.firstNotNullOfOrNull { it.cover?.takeIf(String::isNotBlank) }
     val category: String get() = best.category
+    val adult: Boolean get() = best.adult
 }
 
+private val ADULT = Regex("ADULT|\\bXXX\\b|\\+\\s?18|\\b18\\s?\\+|PORN|EROTIC|ERÓTIC")
 private val BRACKETS = Regex("[\\[(]([^\\])]*)[\\])]")
 private val YEAR = Regex("(?:[\\[(]|\\s[-–]\\s)((?:19|20)\\d{2})(?:[\\])]|(?=\\s|$))")
 private val QUALITY_TOKENS = listOf(
@@ -68,8 +76,21 @@ private val SPACES = Regex("\\s+")
 private val NOT_WORD = Regex("[^A-Z0-9]+")
 private val MARKS = Regex("\\p{Mn}+")
 
-internal fun String.folded(): String =
+internal fun String.folded(): String = if (all { it.code < 128 }) {
+    uppercase(Locale.ROOT)
+} else {
     Normalizer.normalize(this, Normalizer.Form.NFD).replace(MARKS, "").uppercase(Locale.ROOT)
+}
+
+/** What a folder name says about everything inside it. Worked out once per folder. */
+internal class TvFolderTraits(category: String) {
+    private val name = category.uppercase(Locale.ROOT)
+    val quality: TvQuality? =
+        QUALITY_TOKENS.firstOrNull { (_, token) -> token.containsMatchIn(name) }?.first
+    val subtitled: Boolean = SUBTITLED.containsMatchIn(name)
+    val cinema: Boolean = CINEMA.containsMatchIn(name)
+    val adult: Boolean = ADULT.containsMatchIn(name)
+}
 
 internal fun String.searchKey(): String = folded().replace(NOT_WORD, " ").trim()
 
@@ -81,6 +102,8 @@ internal fun tvItem(
     relationId: String?,
     playlistUrl: String,
     kind: TvKind,
+    streamId: String = id.toString(),
+    traits: TvFolderTraits = TvFolderTraits(category),
 ): TvItem {
     if (kind == TvKind.LIVE) {
         return TvItem(
@@ -96,6 +119,8 @@ internal fun tvItem(
             quality = TvQuality.UNKNOWN,
             subtitled = false,
             cinemaRecording = false,
+            streamId = streamId,
+            adult = traits.adult,
         )
     }
     val year = YEAR.find(title)?.groupValues?.get(1)
@@ -108,9 +133,8 @@ internal fun tvItem(
     // A film can be called "Cam" or "HD": when nothing is left, those words were the title.
     val name = cleaned.ifBlank { title.trim() }
     val markers = if (cleaned.isBlank()) "" else title.uppercase(Locale.ROOT)
-    val folder = category.uppercase(Locale.ROOT)
     val quality = QUALITY_TOKENS.firstOrNull { (_, token) -> token.containsMatchIn(markers) }?.first
-        ?: QUALITY_TOKENS.firstOrNull { (_, token) -> token.containsMatchIn(folder) }?.first
+        ?: traits.quality
         ?: TvQuality.UNKNOWN
     return TvItem(
         id = id,
@@ -123,16 +147,20 @@ internal fun tvItem(
         playlistUrl = playlistUrl,
         kind = kind,
         quality = quality,
-        subtitled = SUBTITLED.containsMatchIn(markers) || SUBTITLED.containsMatchIn(folder),
+        subtitled = SUBTITLED.containsMatchIn(markers) || traits.subtitled,
         cinemaRecording = CINEMA.containsMatchIn(markers) ||
             CINEMA_BRACKETED.containsMatchIn(markers) ||
-            CINEMA.containsMatchIn(folder),
+            traits.cinema,
+        streamId = streamId,
+        adult = traits.adult,
     )
 }
 
-/** Joins the copies of each title. Remakes stay apart because their years differ. */
+/** Joins the copies of each title, in name order. Remakes stay apart by their years. */
 internal fun groupTitles(items: List<TvItem>): List<TvTitle> = items
     .groupBy { it.name.searchKey().ifBlank { it.name } }
+    // The key is the clean name already: sorting by it must not clean every name again.
+    .toSortedMap()
     .flatMap { (key, copies) ->
         val years = copies.mapNotNull { it.year }.distinct()
         if (years.size <= 1) {
@@ -158,7 +186,7 @@ private fun title(key: String, year: String?, copies: List<TvItem>): TvTitle {
 }
 
 internal fun liveTitle(item: TvItem): TvTitle = TvTitle(
-    key = "LIVE:${item.id}",
+    key = "LIVE:${item.streamId}:${item.playlistUrl.hashCode()}",
     name = item.name,
     year = null,
     kind = TvKind.LIVE,

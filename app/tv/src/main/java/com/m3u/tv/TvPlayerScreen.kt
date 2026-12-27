@@ -1,6 +1,32 @@
 package com.m3u.tv
 
 import androidx.activity.compose.BackHandler
+import android.content.Context
+import android.media.AudioManager
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.edit
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.ui.SubtitleView
+import com.m3u.data.repository.discover.ContentEpisode
+import com.m3u.data.repository.discover.GuideEntry
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -70,11 +96,17 @@ import kotlinx.coroutines.delay
 
 private const val CONTROLS_TIMEOUT = 5_000L
 private const val SEEK_STEP = 10_000L
-private const val FAILURE_GRACE = 12_000L
+private const val STARTUP_BUFFER = 2_500L
+
+/** Automatic keeps the film's own proportions, whatever the size of the TV. */
+enum class TvVideoSize { AUTO, FILL, ZOOM, WIDE, CLASSIC }
 
 @Composable
 fun TvPlayerScreen(
     playback: TvPlayback,
+    error: PlaybackException?,
+    guide: List<GuideEntry>?,
+    art: TvBackdropArt,
     player: Player?,
     isPlaying: Boolean,
     playbackState: Int,
@@ -84,6 +116,8 @@ fun TvPlayerScreen(
     onZap: (Int) -> Unit,
     onNextVersion: () -> Unit,
     onNextEpisode: () -> Unit,
+    onRetry: () -> Unit,
+    onEpisode: (ContentEpisode) -> Unit,
     onClose: () -> Unit,
 ) {
     val live = playback.title.kind == TvKind.LIVE
@@ -93,7 +127,19 @@ fun TvPlayerScreen(
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
-    var failed by remember(sourceKey) { mutableStateOf(false) }
+    var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
+    var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
+    var loaded by remember(sourceKey) { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("tv-player", Context.MODE_PRIVATE) }
+    var size by remember {
+        mutableStateOf(
+            TvVideoSize.entries.getOrElse(preferences.getInt("size", 0)) { TvVideoSize.AUTO }
+        )
+    }
+    val failed = error != null && playbackState == Player.STATE_IDLE
+    val opening = !failed &&
+        (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_BUFFERING)
     val screenRequester = remember { FocusRequester() }
     val playRequester = remember { FocusRequester() }
     val view = LocalView.current
@@ -120,8 +166,18 @@ fun TvPlayerScreen(
             override fun onTracksChanged(changed: Tracks) {
                 tracks = changed
             }
+
+            override fun onVideoSizeChanged(changed: VideoSize) {
+                videoSize = changed
+            }
+
+            override fun onCues(group: CueGroup) {
+                cues = group.cues
+            }
         }
         tracks = player?.currentTracks ?: Tracks.EMPTY
+        videoSize = player?.videoSize ?: VideoSize.UNKNOWN
+        cues = emptyList()
         player?.addListener(listener)
         onDispose { player?.removeListener(listener) }
     }
@@ -146,15 +202,17 @@ fun TvPlayerScreen(
             delay(500)
         }
     }
-    LaunchedEffect(sourceKey, playbackState) {
-        failed = false
-        if (playbackState == Player.STATE_IDLE) {
-            // The engine silently tries other formats first, so a short idle is not a failure.
-            delay(FAILURE_GRACE)
-            failed = true
-            controls = true
+    LaunchedEffect(player, opening, sourceKey) {
+        // Real progress: how much of the opening buffer has arrived.
+        while (opening) {
+            val buffered = player?.totalBufferedDuration ?: 0L
+            val percent = (buffered * 95 / STARTUP_BUFFER).toInt().coerceIn(0, 95)
+            loaded = maxOf(loaded, if (player == null) 1 else 5 + percent * 94 / 100)
+            delay(200)
         }
+        loaded = 0
     }
+    LaunchedEffect(failed) { if (failed) controls = true }
     LaunchedEffect(sourceKey) { touch() }
 
     BackHandler {
@@ -196,31 +254,64 @@ fun TvPlayerScreen(
             .focusable()
     ) {
         if (player != null) {
-            PlayerSurface(
-                player = player,
-                surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                modifier = Modifier.fillMaxSize()
+            TvVideo(player, videoSize, size)
+            AndroidView(
+                factory = { SubtitleView(it).apply { setUserDefaultStyle() } },
+                update = { it.setCues(cues) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = if (controls) 150.dp else 0.dp),
             )
         }
-        val status = when {
-            failed -> stringResource(string.tv_player_failed)
-            playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE ->
-                stringResource(string.tv_player_loading)
-            else -> null
+        if (opening && position <= 0L || opening && player == null) {
+            TvImmersiveBackdrop(art)
         }
-        status?.let {
-            Text(
-                text = it,
-                color = TvColors.TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = TvFonts.Body,
+        if (opening) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(TvColors.Background.copy(alpha = 0.84f))
-                    .padding(horizontal = 22.dp, vertical = 14.dp)
-            )
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(TvColors.Background.copy(alpha = 0.82f))
+                    .padding(horizontal = 32.dp, vertical = 22.dp)
+                    .widthIn(max = 320.dp)
+            ) {
+                Text(
+                    text = stringResource(string.tv_percent, loaded),
+                    color = TvColors.TextPrimary,
+                    fontSize = 38.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = TvFonts.Body,
+                )
+                TvBar(loaded)
+                Text(
+                    text = stringResource(string.tv_player_opening),
+                    color = TvColors.TextSecondary,
+                    fontSize = 15.sp,
+                    fontFamily = TvFonts.Body,
+                )
+            }
+        }
+        if (failed && error != null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(TvColors.Background.copy(alpha = 0.92f))
+                    .padding(horizontal = 28.dp, vertical = 22.dp)
+                    .widthIn(max = 560.dp)
+            ) {
+                Text(
+                    text = failureText(error),
+                    color = TvColors.TextPrimary,
+                    fontSize = 19.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = TvFonts.Body,
+                )
+            }
         }
         AnimatedVisibility(
             visible = controls,
@@ -242,7 +333,9 @@ fun TvPlayerScreen(
                     .padding(start = 48.dp, end = 48.dp, top = 64.dp, bottom = 32.dp)
             ) {
                 Text(
-                    text = playback.title.name,
+                    text = playback.episode?.title?.takeIf { it.isNotBlank() }
+                        ?.let { "${playback.title.name}  ·  $it" }
+                        ?: playback.title.name,
                     color = TvColors.TextPrimary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
@@ -262,11 +355,15 @@ fun TvPlayerScreen(
                     fontFamily = TvFonts.Body,
                     maxLines = 1,
                 )
+                if (live && guide != null) TvGuide(guide.take(2))
                 if (!live && duration > 0) TvProgress(position, duration)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.focusGroup()
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                        .focusGroup()
                 ) {
                     if (!live) {
                         TvIconActionButton(
@@ -275,7 +372,14 @@ fun TvPlayerScreen(
                             onClick = { seek(-SEEK_STEP) },
                         )
                     }
-                    TvIconActionButton(
+                    if (failed) {
+                        TvActionButton(
+                            text = stringResource(string.tv_player_try_again),
+                            icon = Icons.Rounded.Refresh,
+                            focusRequester = playRequester,
+                            onClick = onRetry,
+                        )
+                    } else TvIconActionButton(
                         icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = stringResource(
                             if (isPlaying) string.tv_action_pause else string.tv_action_play
@@ -329,6 +433,24 @@ fun TvPlayerScreen(
                             onClick = { player?.selectNext(C.TRACK_TYPE_TEXT, text, true) },
                         )
                     }
+                    TvIconActionButton(
+                        icon = Icons.AutoMirrored.Rounded.VolumeDown,
+                        contentDescription = stringResource(string.tv_player_volume_down),
+                        onClick = { context.changeVolume(AudioManager.ADJUST_LOWER) },
+                    )
+                    TvIconActionButton(
+                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = stringResource(string.tv_player_volume_up),
+                        onClick = { context.changeVolume(AudioManager.ADJUST_RAISE) },
+                    )
+                    TvActionButton(
+                        text = stringResource(string.tv_player_size, size.label()),
+                        icon = Icons.Rounded.AspectRatio,
+                        onClick = {
+                            size = TvVideoSize.entries[(size.ordinal + 1) % TvVideoSize.entries.size]
+                            preferences.edit { putInt("size", size.ordinal) }
+                        },
+                    )
                     if (playback.title.versions.size > 1 && playback.episode == null) {
                         TvActionButton(
                             text = stringResource(string.tv_player_version),
@@ -337,8 +459,95 @@ fun TvPlayerScreen(
                         )
                     }
                 }
+                if (playback.episodes.size > 1) {
+                    val index = playback.episodes.indexOfFirst { it.id == playback.episode?.id }
+                    TvRowTitle(stringResource(string.tv_player_episodes))
+                    LazyRow(
+                        state = rememberLazyListState(index.coerceAtLeast(0)),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        modifier = Modifier.focusGroup(),
+                    ) {
+                        items(playback.episodes, key = { it.id }) { episode ->
+                            TvActionButton(
+                                text = "${episode.season}x${episode.number}  ${episode.title}".trim(),
+                                icon = Icons.Rounded.PlayArrow,
+                                selected = episode.id == playback.episode?.id,
+                                onClick = { onEpisode(episode) },
+                                modifier = Modifier.widthIn(max = 300.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/** The surface itself stretches to whatever box it gets, so the box carries the proportions. */
+@Composable
+private fun TvVideo(player: Player, videoSize: VideoSize, size: TvVideoSize) {
+    BoxWithConstraints(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize().clipToBounds(),
+    ) {
+        val screen = maxWidth / maxHeight
+        val natural = if (videoSize.width > 0 && videoSize.height > 0) {
+            videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+        } else {
+            screen
+        }
+        val ratio = when (size) {
+            TvVideoSize.FILL -> screen
+            TvVideoSize.WIDE -> 16f / 9f
+            TvVideoSize.CLASSIC -> 4f / 3f
+            TvVideoSize.AUTO, TvVideoSize.ZOOM -> natural
+        }
+        val byWidth = (ratio >= screen) != (size == TvVideoSize.ZOOM)
+        val width = if (byWidth) maxWidth else maxHeight * ratio
+        val height = if (byWidth) maxWidth / ratio else maxHeight
+        PlayerSurface(
+            player = player,
+            surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+            modifier = Modifier.requiredSize(width, height),
+        )
+    }
+}
+
+@Composable
+private fun TvVideoSize.label(): String = stringResource(
+    when (this) {
+        TvVideoSize.AUTO -> string.tv_size_auto
+        TvVideoSize.FILL -> string.tv_size_fill
+        TvVideoSize.ZOOM -> string.tv_size_zoom
+        TvVideoSize.WIDE -> string.tv_size_wide
+        TvVideoSize.CLASSIC -> string.tv_size_classic
+    }
+)
+
+private fun Context.changeVolume(direction: Int) {
+    val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+}
+
+/** Says what went wrong in plain words, with the code that helps to track it down. */
+@Composable
+private fun failureText(error: PlaybackException): String {
+    val status = generateSequence<Throwable>(error) { it.cause }
+        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull()
+        ?.responseCode
+    val name = error.errorCodeName.removePrefix("ERROR_CODE_")
+    return when {
+        // The shared HTTP client reports a broken connection as status 999.
+        status == 999 -> stringResource(string.tv_error_network)
+        status == 404 || status == 410 -> stringResource(string.tv_error_missing, status)
+        status != null && status >= 500 -> stringResource(string.tv_error_server, status)
+        status != null -> stringResource(string.tv_error_refused, status)
+        name.startsWith("IO_NETWORK") -> stringResource(string.tv_error_network)
+        name.startsWith("PARSING") || name.startsWith("DECOD") || name.startsWith("AUDIO") ->
+            stringResource(string.tv_error_format, name)
+        else -> stringResource(string.tv_error_other, name)
     }
 }
 

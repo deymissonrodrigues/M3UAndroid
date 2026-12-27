@@ -1,6 +1,16 @@
 package com.m3u.tv
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.runtime.Immutable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -72,6 +82,7 @@ import androidx.compose.ui.zIndex
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.m3u.data.repository.discover.WeatherReport
 import com.m3u.i18n.R.string
 import java.text.SimpleDateFormat
@@ -106,6 +117,7 @@ fun TvTopBar(
     focusRequester: FocusRequester,
     onSelect: (TvDestination) -> Unit,
     modifier: Modifier = Modifier,
+    showAdults: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -122,7 +134,7 @@ fun TvTopBar(
                 .focusRestorer(focusRequester)
                 .focusGroup()
         ) {
-            TvDestination.entries.forEach { destination ->
+            TvDestination.entries.filter { it != TvDestination.Adults || showAdults }.forEach { destination ->
                 TvTab(
                     destination = destination,
                     selected = destination == selected,
@@ -195,6 +207,7 @@ internal fun TvDestination.label(): String = stringResource(
         TvDestination.Movies -> string.tv_nav_movies
         TvDestination.Series -> string.tv_nav_series
         TvDestination.Favorites -> string.tv_nav_favorites
+        TvDestination.Adults -> string.tv_nav_adults
         TvDestination.Search -> string.tv_nav_search
         TvDestination.Settings -> string.tv_nav_settings
     }
@@ -251,26 +264,23 @@ private fun TvClock(weather: WeatherReport?) {
                 tint = weatherTint(weather.code),
                 modifier = Modifier.size(24.dp)
             )
-            Column {
-                Text(
-                    text = "${weather.temperature}°  ${weather.city}",
-                    color = TvColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = TvFonts.Body,
-                    maxLines = 1,
-                )
-                weather.days.firstOrNull()?.let { today ->
-                    Text(
-                        text = "${today.max}° / ${today.min}°  " +
-                            stringResource(string.tv_rain, today.rainChance),
-                        color = TvColors.TextSecondary,
-                        fontSize = 12.sp,
-                        fontFamily = TvFonts.Body,
-                        maxLines = 1,
-                    )
-                }
-            }
+            Text(
+                text = "${weather.temperature}°",
+                color = TvColors.TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+            )
+            Text(
+                text = weather.city,
+                color = TvColors.TextSecondary,
+                fontSize = 14.sp,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 130.dp),
+            )
         }
         Text(
             text = time,
@@ -311,35 +321,56 @@ internal fun weatherLabel(code: Int): String = stringResource(
     }
 )
 
-/** Full-bleed art for the focused title, fading into the background where text sits. */
+/** What is behind the text: real artwork when there is some, else a soft wash of the poster. */
+@Immutable
+data class TvBackdropArt(val artwork: String?, val poster: String?)
+
 @Composable
-fun TvImmersiveBackdrop(image: String?, modifier: Modifier = Modifier) {
+fun TvImmersiveBackdrop(art: TvBackdropArt?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     Box(modifier.fillMaxSize().background(TvColors.Background)) {
         Crossfade(
-            targetState = image,
+            targetState = art,
             animationSpec = tween(450),
             label = "tv-backdrop",
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .fillMaxWidth(0.74f)
-                .fillMaxHeight(0.78f)
-        ) { model ->
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize()
-            )
+            modifier = Modifier.fillMaxSize()
+        ) { shown ->
+            if (shown?.artwork != null) {
+                Box(Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = shown.artwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .fillMaxWidth(0.78f)
+                            .fillMaxHeight(0.82f)
+                    )
+                }
+            } else if (shown?.poster != null) {
+                // Decoded tiny on purpose: enlarging it blurs away the lettering of the poster.
+                AsyncImage(
+                    model = remember(shown.poster) {
+                        ImageRequest.Builder(context).data(shown.poster).size(24).build()
+                    },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    alpha = 0.42f,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         Box(
             Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0.25f to TvColors.Background,
-                        0.52f to TvColors.Background.copy(alpha = 0.72f),
-                        0.95f to TvColors.Background.copy(alpha = 0.10f),
+                        0.22f to TvColors.Background.copy(alpha = 0.96f),
+                        0.50f to TvColors.Background.copy(alpha = 0.66f),
+                        0.95f to Color.Transparent,
                     )
                 )
         )
@@ -348,13 +379,105 @@ fun TvImmersiveBackdrop(image: String?, modifier: Modifier = Modifier) {
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to TvColors.Background.copy(alpha = 0.86f),
-                        0.17f to TvColors.Background.copy(alpha = 0.10f),
-                        0.42f to TvColors.Background.copy(alpha = 0.10f),
-                        0.76f to TvColors.Background,
+                        0f to TvColors.Background.copy(alpha = 0.90f),
+                        0.16f to TvColors.Background.copy(alpha = 0.22f),
+                        0.42f to Color.Transparent,
+                        0.80f to TvColors.Background,
                     )
                 )
         )
+    }
+}
+
+@Composable
+internal fun TvSyncStage.label(): String = stringResource(
+    when (this) {
+        TvSyncStage.CHECKING -> string.tv_sync_checking
+        TvSyncStage.CONNECTING -> string.tv_sync_connecting
+        TvSyncStage.CHANNELS -> string.tv_sync_channels
+        TvSyncStage.MOVIES -> string.tv_sync_movies
+        TvSyncStage.SERIES -> string.tv_sync_series
+        TvSyncStage.SAVING -> string.tv_sync_saving
+        TvSyncStage.ORGANIZING -> string.tv_sync_organizing
+    }
+)
+
+@Composable
+fun TvBar(percent: Int?, modifier: Modifier = Modifier, height: Dp = 6.dp) {
+    val shape = RoundedCornerShape(height / 2)
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.18f))
+    ) {
+        if (percent != null) {
+            val width by animateFloatAsState(percent.coerceIn(0, 100) / 100f, label = "tv-bar")
+            Box(Modifier.fillMaxHeight().fillMaxWidth(width).background(TvColors.Focus))
+        } else {
+            val travel by rememberInfiniteTransition(label = "tv-bar").animateFloat(
+                initialValue = -0.3f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1400)),
+                label = "tv-bar-travel",
+            )
+            Box(
+                Modifier
+                    .offset(x = maxWidth * travel)
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.3f)
+                    .background(TvColors.Focus)
+            )
+        }
+    }
+}
+
+/** Large in the middle while there is nothing to show yet, small on top of a working screen. */
+@Composable
+fun TvSyncStatus(sync: TvSync, compact: Boolean, modifier: Modifier = Modifier) {
+    val percent = sync.percent?.let { stringResource(string.tv_percent, it) }
+    val count = sync.count.takeIf { it > 0 && sync.stage != TvSyncStage.ORGANIZING }
+        ?.let { stringResource(string.tv_sync_count, it) }
+    if (compact) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier,
+        ) {
+            TvBar(sync.percent, Modifier.width(150.dp), height = 4.dp)
+            Text(
+                text = listOfNotNull(sync.stage.label(), percent ?: count).joinToString("  "),
+                color = TvColors.TextSecondary,
+                fontSize = 12.sp,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+            )
+        }
+    } else {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = modifier.width(460.dp),
+        ) {
+            Text(
+                text = percent ?: count.orEmpty(),
+                color = TvColors.TextPrimary,
+                fontSize = if (percent != null) 56.sp else 30.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+            )
+            TvBar(sync.percent, height = 8.dp)
+            Text(
+                text = listOfNotNull(sync.stage.label(), count.takeIf { percent != null })
+                    .joinToString(" · "),
+                color = TvColors.TextSecondary,
+                fontSize = 17.sp,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -468,6 +591,7 @@ fun TvTitleCard(
             AsyncImage(
                 model = title.cover,
                 contentDescription = null,
+                filterQuality = FilterQuality.High,
                 contentScale = if (live) ContentScale.Fit else ContentScale.Crop,
                 modifier = if (live) {
                     Modifier

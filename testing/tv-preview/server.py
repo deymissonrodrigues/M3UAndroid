@@ -23,6 +23,12 @@ for i, name in enumerate(NAMES):
                          stream_icon=f"{BASE}/img/p{i}.jpg", container_extension="mp4", rating="7.8",
                          added=str(NOW - i * 3600)))
         info[sid] = i
+FILLER = int(os.environ.get("FILLER", "25000"))
+for n in range(FILLER):
+    vods.append(dict(num=9000 + n, name=f"Título de acervo {n} (20{n % 25:02d})" + (" [L]" if n % 4 == 0 else ""), stream_type="movie",
+                     stream_id=10000 + n, category_id="10", stream_icon="", container_extension="mp4", added=str(NOW - 9_000_000 - n)))
+vods.append(dict(num=1, name="Canal reservado", stream_type="movie", stream_id=99, category_id="19", stream_icon="", container_extension="mp4", added="1"))
+info[99] = 0
 series = [dict(num=i, name=n, series_id=500 + i, cover=f"{BASE}/img/s{i}.jpg", category_id="20", rating="8.1",
                plot=PLOT, genre="Drama, Suspense", releaseDate="2026-03-01",
                backdrop_path=[f"{BASE}/img/bs{i}.jpg"], last_modified=str(NOW - i * 5000))
@@ -30,7 +36,7 @@ series = [dict(num=i, name=n, series_id=500 + i, cover=f"{BASE}/img/s{i}.jpg", c
 live = [dict(num=i, name=n, stream_type="live", stream_id=900 + i, stream_icon=f"{BASE}/img/l{i}.jpg",
              epg_channel_id="same.id", category_id=str(c)) for i, (n, c) in enumerate(LIVE)]
 CATS = dict(get_live_categories=[("1", "TV aberta"), ("2", "Esportes"), ("3", "Filmes 24h")],
-            get_vod_categories=[("10", "Lançamentos"), ("11", "Filmes 4K"), ("12", "Legendados")],
+            get_vod_categories=[("10", "Lançamentos"), ("11", "Filmes 4K"), ("12", "Legendados"), ("19", "Adultos +18")],
             get_series_categories=[("20", "Séries")])
 
 def picture(key):
@@ -83,8 +89,13 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "get_live_streams": data = live
             elif action == "get_vod_streams": data = vods
             elif action == "get_series": data = series
+            elif action == "get_short_epg":
+                import base64
+                b = lambda t: base64.b64encode(t.encode()).decode()
+                data = dict(epg_listings=[dict(title=b(t), start_timestamp=str(NOW - 1200 + k * 3600), stop_timestamp=str(NOW + 2400 + k * 3600))
+                                          for k, t in enumerate(["Jornal da Cidade", "Filme da Noite", "Entrevista"])])
             elif action == "get_vod_info":
-                i = info[int(q["vod_id"])]
+                i = info.get(int(q["vod_id"]), 0)
                 data = dict(info=dict(plot=PLOT, genre="Drama, Aventura", rating="7.8", releasedate=f"202{i % 6}-05-01",
                                       duration="01:52:00", cast="Elenco inventado",
                                       backdrop_path=[f"{BASE}/img/bp{i}.jpg"]), movie_data={})

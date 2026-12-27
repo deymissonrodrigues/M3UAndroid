@@ -1,0 +1,23 @@
+name: Publicar na TV
+
+# Põe no link direto um APK já montado e testado. O número da montagem fica em .github/publicar.txt.
+on:
+  push:
+    branches: [ "portugues-e-tv" ]
+    paths: [ ".github/publicar.txt" ]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh run download "$(tr -d '[:space:]' < .github/publicar.txt)" --name apk-tv --dir apk
+          cp apk/*.apk tv.apk
+          gh release upload tv tv.apk --clobber
