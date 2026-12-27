@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.draw.rotate
@@ -950,4 +951,78 @@ fun TvUpdatePanel(update: TvAppUpdate, onInstall: () -> Unit, onLater: () -> Uni
             onClick = onLater,
         )
     }
+}
+
+@Composable
+fun TvSpeedPanel(test: TvSpeedTest, onClose: () -> Unit) {
+    TvPanel(title = stringResource(string.tv_speed_title), onDismiss = onClose) {
+        val requester = remember { FocusRequester() }
+        RequestInitialFocus(true, requester)
+        val top = maxOf(test.needed ?: 0f, test.lines.maxOf { it.mbps ?: 0f }, 1f)
+        val facts = listOfNotNull(
+            test.internet?.let { stringResource(string.tv_speed_internet, it) },
+            test.needed?.let { stringResource(string.tv_speed_needed, it) },
+        )
+        if (facts.isNotEmpty()) TvSpeedText(facts.joinToString(" · "), TvColors.TextPrimary)
+        val next = test.lines.firstOrNull { !it.done }
+        test.lines.forEach { line ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TvSpeedText(line.name, TvColors.TextSecondary, Modifier.width(130.dp))
+                TvBar(
+                    percent = when {
+                        line.done -> ((line.mbps ?: 0f) / top * 100).toInt()
+                        line == next && test.running -> null
+                        else -> 0
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                TvSpeedText(
+                    text = when {
+                        !line.done -> ""
+                        line.mbps == null -> stringResource(string.tv_speed_refused)
+                        else -> stringResource(string.tv_speed_value, line.mbps)
+                    },
+                    color = TvColors.TextPrimary,
+                    modifier = Modifier.width(96.dp),
+                )
+            }
+        }
+        if (!test.running) {
+            val best = test.lines.maxOf { it.mbps ?: 0f }
+            val enough = test.needed != null && best >= test.needed * 1.15f
+            TvSpeedText(
+                text = when {
+                    best == 0f -> stringResource(string.tv_speed_none)
+                    enough -> stringResource(string.tv_speed_good, test.chosen.orEmpty())
+                    test.needed == null -> stringResource(string.tv_speed_using, test.chosen.orEmpty())
+                    else -> stringResource(string.tv_speed_slow)
+                },
+                color = TvColors.Focus,
+            )
+        }
+        TvActionButton(
+            text = stringResource(string.tv_speed_back),
+            icon = Icons.Rounded.PlayArrow,
+            focusRequester = requester,
+            onClick = onClose,
+        )
+    }
+}
+
+@Composable
+private fun TvSpeedText(text: String, color: Color, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = color,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+        fontWeight = FontWeight.Medium,
+        fontFamily = TvFonts.Body,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
 }

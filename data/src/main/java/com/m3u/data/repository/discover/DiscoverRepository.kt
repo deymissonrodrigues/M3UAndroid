@@ -8,6 +8,7 @@ import com.m3u.data.parser.xtream.XtreamParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -102,6 +103,9 @@ data class WeatherReport(
     val daylight: Boolean,
     val days: List<WeatherDay>,
 )
+
+/** How fast an address delivers, and the size of the whole file when the server tells it. */
+data class SpeedSample(val mbps: Float, val totalBytes: Long?)
 
 /** A version of this app published for download. */
 data class AppRelease(val code: Int, val name: String, val notes: String?, val sha256: String?)
@@ -431,6 +435,61 @@ class DiscoverRepository @Inject constructor(
                 "sort_by" to "popularity.desc",
             ),
         ).trendingEntries(series = false)
+    }
+
+    /** Reads for a few seconds, leaving out the first one, which servers often send in a burst. */
+    suspend fun speed(
+        url: String,
+        userAgent: String?,
+        offset: Long?,
+        millis: Long,
+    ): SpeedSample? = withContext(Dispatchers.IO) {
+        val client = providerClient.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+        val call = client.newCall(
+            Request.Builder()
+                .url(url)
+                .apply {
+                    userAgent?.let { header("User-Agent", it) }
+                    offset?.let { header("Range", "bytes=$it-") }
+                }
+                .build()
+        )
+        try {
+            val response = call.execute()
+            val body = response.body
+            if (!response.isSuccessful || body == null) return@withContext null
+            val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                ?: body.contentLength().takeIf { it > 0 && response.code == 200 }
+            val stream = body.byteStream()
+            val buffer = ByteArray(64 * 1024)
+            val warm = System.nanoTime() + 1_000_000_000L
+            val end = warm + millis * 1_000_000L
+            var counted = 0L
+            var from = warm
+            while (isActive) {
+                val read = stream.read(buffer)
+                val now = System.nanoTime()
+                if (read < 0) break
+                if (now >= warm) {
+                    if (counted == 0L) from = now
+                    counted += read
+                }
+                if (now >= end) break
+            }
+            val seconds = (System.nanoTime() - from) / 1e9f
+            if (counted == 0L || seconds < 0.3f) return@withContext null
+            SpeedSample(counted * 8 / 1e6f / seconds, total)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            // Closing politely would first read what is left of the film.
+            call.cancel()
+        }
     }
 
     suspend fun latestApp(url: String): AppRelease? = withContext(Dispatchers.IO) {

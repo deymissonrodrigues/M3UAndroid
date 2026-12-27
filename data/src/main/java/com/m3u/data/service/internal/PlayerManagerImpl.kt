@@ -754,7 +754,7 @@ class PlayerManagerImpl @Inject constructor(
         }
         // Some servers refuse clients that do not say what they are.
         val upstream = OkHttpDataSource.Factory(client)
-            .setUserAgent(userAgent ?: defaultUserAgent)
+            .setUserAgent(userAgent ?: PlaybackMeter.userAgent ?: defaultUserAgent)
             .setTransferListener(PlaybackMeter)
         if (!providerPlayback) {
             upstream.setDefaultRequestProperties(requestHeaders)

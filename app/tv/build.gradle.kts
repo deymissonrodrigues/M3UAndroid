@@ -17,8 +17,8 @@ android {
         applicationId = "com.m3u.tv"
         minSdk = 26
         targetSdk = 33
-        versionCode = 10
-        versionName = "3.3.2"
+        versionCode = 11
+        versionName = "3.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["m3uMockServerUrl"] = m3uMockServerUrl.get()

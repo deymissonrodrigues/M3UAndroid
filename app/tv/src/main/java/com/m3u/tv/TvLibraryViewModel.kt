@@ -41,6 +41,7 @@ import com.m3u.data.repository.discover.TrendingEntry
 import com.m3u.data.repository.discover.WeatherReport
 import com.m3u.data.repository.playlist.PlaylistRepository
 import com.m3u.data.service.MediaCommand
+import com.m3u.data.service.PlaybackMeter
 import com.m3u.data.service.PlayerManager
 import com.m3u.data.worker.SubscriptionWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -114,6 +115,20 @@ data class TvAppUpdate(
     val percent: Int? = null,
     val failed: Boolean = false,
     val needsPermission: Boolean = false,
+)
+
+@Immutable
+data class TvSpeedLine(val name: String, val agent: String?, val mbps: Float? = null, val done: Boolean = false)
+
+/** The same film asked for in several ways, one after the other. */
+@Immutable
+data class TvSpeedTest(
+    val lines: List<TvSpeedLine>,
+    /** What the film itself needs, from its size and length. */
+    val needed: Float? = null,
+    val internet: Float? = null,
+    val running: Boolean = true,
+    val chosen: String? = null,
 )
 
 enum class TvSyncStage { CHECKING, CONNECTING, CHANNELS, MOVIES, SERIES, SAVING, ORGANIZING }
@@ -205,6 +220,11 @@ class TvLibraryViewModel @Inject constructor(
     private val _leaveApp = MutableStateFlow(false)
     val leaveApp: StateFlow<Boolean> = _leaveApp.asStateFlow()
 
+    private val _speedTest = MutableStateFlow<TvSpeedTest?>(null)
+    val speedTest: StateFlow<TvSpeedTest?> = _speedTest.asStateFlow()
+    private var speedJob: Job? = null
+    private var speedResume: Long? = null
+
     /** A series that could not go on by itself and needs its own screen. */
     private val _openRequest = MutableStateFlow<TvTitle?>(null)
     val openRequest: StateFlow<TvTitle?> = _openRequest.asStateFlow()
@@ -233,6 +253,7 @@ class TvLibraryViewModel @Inject constructor(
 
     init {
         preferences.edit { putInt(KEY_OPENING, state.value.opening + 1) }
+        PlaybackMeter.userAgent = preferences.getString(KEY_AGENT, null)
         viewModelScope.launch {
             // The list is refreshed often, and favourites have to survive every refresh.
             settings[PreferencesKeys.PLAYLIST_STRATEGY] = PlaylistStrategy.KEEP
@@ -929,6 +950,75 @@ class TvLibraryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Some servers are quicker with one player than with another. The film stops meanwhile, since
+     * most accounts allow a single connection, and goes on afterwards with the quickest way.
+     */
+    fun testSpeed() {
+        val current = _playback.value ?: return
+        val address = PlaybackMeter.address ?: return
+        if (current.title.kind == TvKind.LIVE || speedJob?.isActive == true) return
+        val duration = playerManager.player.value?.duration?.takeIf { it > 0 }
+        speedResume = positionToKeep(current)
+        playJob?.cancel()
+        watchJob?.cancel()
+        playerManager.release()
+        val lines = listOf(
+            TvSpeedLine(context.getString(com.m3u.i18n.R.string.tv_speed_own), null),
+            TvSpeedLine("Android", System.getProperty("http.agent")),
+            TvSpeedLine("OkHttp", "okhttp/4.12.0"),
+            TvSpeedLine("VLC", "VLC/3.0.20 LibVLC/3.0.20"),
+            TvSpeedLine(context.getString(com.m3u.i18n.R.string.tv_speed_browser), BROWSER_AGENT),
+        )
+        _speedTest.value = TvSpeedTest(lines)
+        speedJob = viewModelScope.launch {
+            val internet = discoverRepository.speed(INTERNET_TEST, null, null, 2_500)
+            _speedTest.update { it?.copy(internet = internet?.mbps) }
+            lines.forEachIndexed { index, line ->
+                delay(1_200)
+                // Another part of the film each time, so no answer comes from a warm cache.
+                val sample = discoverRepository.speed(
+                    url = address,
+                    userAgent = line.agent ?: OWN_AGENT,
+                    offset = (index + 1) * 40_000_000L,
+                    millis = 4_500,
+                )
+                val needed = sample?.totalBytes?.let { total ->
+                    duration?.let { total * 8f / 1000f / it }
+                }
+                _speedTest.update { test ->
+                    test?.copy(
+                        needed = test.needed ?: needed,
+                        lines = test.lines.mapIndexed { place, old ->
+                            if (place == index) old.copy(mbps = sample?.mbps, done = true) else old
+                        },
+                    )
+                }
+            }
+            val measured = _speedTest.value?.lines.orEmpty()
+            val used = measured.firstOrNull { it.agent == PlaybackMeter.userAgent }?.mbps ?: 0f
+            val best = measured.maxByOrNull { it.mbps ?: 0f }?.takeIf { (it.mbps ?: 0f) > 0f }
+            // A small lead is only chance.
+            if (best != null && (best.mbps ?: 0f) > used * 1.25f) {
+                PlaybackMeter.userAgent = best.agent
+                preferences.edit { putString(KEY_AGENT, best.agent) }
+            }
+            _speedTest.update { test ->
+                test?.copy(
+                    running = false,
+                    chosen = measured.firstOrNull { it.agent == PlaybackMeter.userAgent }?.name,
+                )
+            }
+        }
+    }
+
+    fun closeSpeedTest() {
+        speedJob?.cancel()
+        _speedTest.value = null
+        val current = _playback.value ?: return
+        launchPlayback(current, rank = false, startAt = speedResume)
+    }
+
     fun leftApp() {
         _leaveApp.value = false
     }
@@ -1113,6 +1203,8 @@ class TvLibraryViewModel @Inject constructor(
 
     fun stop() {
         playJob?.cancel()
+        speedJob?.cancel()
+        _speedTest.value = null
         watchJob?.cancel()
         if (_playback.value?.title?.kind?.let { it != TvKind.LIVE } == true) showResume()
         _playback.value = null
@@ -1427,6 +1519,11 @@ class TvLibraryViewModel @Inject constructor(
 
     private companion object {
         const val APP_BASE = "https://github.com/deymissonrodrigues/M3UAndroid/releases/download/tv/"
+        const val KEY_AGENT = "player-agent"
+        const val OWN_AGENT = "M3UAndroid"
+        const val INTERNET_TEST = "https://speed.cloudflare.com/__down?bytes=100000000"
+        const val BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         const val KEY_RESUME = "resume:"
         const val KEY_SERIES_COPY = "series-copy:"
         const val KEY_WEATHER_FIXED = "weather-fixed"

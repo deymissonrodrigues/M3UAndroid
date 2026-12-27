@@ -11,8 +11,20 @@ import java.util.concurrent.atomic.AtomicLong
 object PlaybackMeter : TransferListener {
     val bytes = AtomicLong()
 
+    /** The address of the video being played, for the speed test. */
+    @Volatile
+    var address: String? = null
+        private set
+
+    /** How the player introduces itself to the server. Null keeps the app's own name. */
+    @Volatile
+    var userAgent: String? = null
+
     override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
-    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+        address = dataSpec.uri.toString()
+    }
+
     override fun onBytesTransferred(
         source: DataSource,
         dataSpec: DataSpec,

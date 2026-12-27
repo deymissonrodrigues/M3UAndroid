@@ -88,6 +88,7 @@ fun App(
     val seriesCopy by libraryViewModel.seriesCopy.collectAsStateWithLifecycle()
     val lastChannel by libraryViewModel.lastChannel.collectAsStateWithLifecycle()
     val sleep by libraryViewModel.sleep.collectAsStateWithLifecycle()
+    val speedTest by libraryViewModel.speedTest.collectAsStateWithLifecycle()
     val leaveApp by libraryViewModel.leaveApp.collectAsStateWithLifecycle()
     val openRequest by libraryViewModel.openRequest.collectAsStateWithLifecycle()
     LaunchedEffect(openRequest) {
@@ -185,6 +186,9 @@ fun App(
                 playback = playing.withPictures(details[playing.title.key]),
                 lastChannel = lastChannel?.first,
                 onLastChannel = libraryViewModel::playLastChannel,
+                speedTest = speedTest,
+                onSpeedTest = libraryViewModel::testSpeed,
+                onSpeedClose = libraryViewModel::closeSpeedTest,
                 sleep = sleep,
                 onSleep = libraryViewModel::turnSleepTimer,
                 onSeason = { season -> libraryViewModel.loadSeason(playing.title, season) },

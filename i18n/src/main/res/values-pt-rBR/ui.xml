@@ -270,4 +270,16 @@
     <string name="tv_update_unknown">Não foi possível procurar agora.</string>
     <string name="tv_player_stall">Chegando: %1$.1f Mbps · Reserva: %2$.0f s · Memória livre: %3$d MB</string>
     <string name="tv_player_stall_last">Travadas: %1$d sozinhas, %2$d ao pular. Última: %3$s</string>
+    <string name="tv_speed_title">Teste de velocidade</string>
+    <string name="tv_speed_own">Nosso app</string>
+    <string name="tv_speed_browser">Navegador</string>
+    <string name="tv_speed_internet">Sua internet: %1$.0f Mbps</string>
+    <string name="tv_speed_needed">Este filme precisa de %1$.1f Mbps</string>
+    <string name="tv_speed_value">%1$.1f Mbps</string>
+    <string name="tv_speed_refused">recusado</string>
+    <string name="tv_speed_none">O servidor não respondeu a nenhum teste. Tente de novo daqui a pouco.</string>
+    <string name="tv_speed_good">Velocidade suficiente. O app vai pedir os filmes como: %1$s.</string>
+    <string name="tv_speed_using">O app vai pedir os filmes como: %1$s.</string>
+    <string name="tv_speed_slow">De nenhum jeito o servidor chegou à velocidade que este filme precisa.</string>
+    <string name="tv_speed_back">Continuar o filme</string>
 </resources>

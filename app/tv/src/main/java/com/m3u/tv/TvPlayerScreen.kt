@@ -3,7 +3,6 @@ package com.m3u.tv
 import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.app.ActivityManager
-import android.media.AudioManager
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
@@ -24,8 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.ui.draw.clipToBounds
@@ -65,7 +62,11 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.layout.ContentScale
@@ -123,6 +124,10 @@ import kotlinx.coroutines.delay
 
 private const val CONTROLS_TIMEOUT = 5_000L
 private const val SEEK_STEP = 10_000L
+/** The offers that show up by themselves in the corner, at their moment. */
+private enum class TvPlayerChip { INTRO, NEXT }
+
+private const val NEXT_WINDOW = 45_000L
 private const val INTRO_LENGTH = 60_000L
 private const val INTRO_WINDOW = 8 * 60_000L
 private const val INTRO_SETTLE = 20
@@ -164,6 +169,9 @@ fun TvPlayerScreen(
     onLastChannel: () -> Unit,
     sleep: Int?,
     onSleep: () -> Unit,
+    speedTest: TvSpeedTest?,
+    onSpeedTest: () -> Unit,
+    onSpeedClose: () -> Unit,
     onSeason: suspend (Int) -> Unit,
 ) {
     val live = playback.title.kind == TvKind.LIVE
@@ -197,8 +205,20 @@ fun TvPlayerScreen(
     val screenRequester = remember { FocusRequester() }
     val playRequester = remember { FocusRequester() }
     val timelineRequester = remember { FocusRequester() }
-    val introRequester = remember { FocusRequester() }
-    val offersIntro = !failed && playback.episode != null && position < INTRO_WINDOW
+    val chipRequester = remember { FocusRequester() }
+    var showEpisodes by remember { mutableStateOf(false) }
+    val introPlaceKey = "intro-at:${playback.title.key}"
+    val introPlace = remember(sourceKey) { preferences.getLong(introPlaceKey, -1L) }
+    val hasNext = playback.episode != null &&
+        playback.episodes.lastOrNull()?.id != playback.episode.id
+    val chip = when {
+        failed || playback.episode == null -> null
+        hasNext && duration > INTRO_WINDOW && duration - position < NEXT_WINDOW -> TvPlayerChip.NEXT
+        // Used once, the button knows where the opening of this series starts.
+        introPlace >= 0 && position in (introPlace - 6_000)..(introPlace + 25_000) -> TvPlayerChip.INTRO
+        controls && introPlace < 0 && position < INTRO_WINDOW -> TvPlayerChip.INTRO
+        else -> null
+    }
     val view = LocalView.current
 
     var speed by remember { mutableFloatStateOf(0f) }
@@ -298,9 +318,19 @@ fun TvPlayerScreen(
     /** No list says where the opening is: it skips the usual length, then what was learned. */
     val introKey = "intro:${playback.title.key}"
     fun skipIntro() {
-        introStart = pending ?: player?.currentPosition ?: return
+        val from = pending ?: player?.currentPosition ?: return
+        introStart = from
+        preferences.edit { putLong(introPlaceKey, from) }
         introAdjusted = false
         seek(preferences.getLong(introKey, INTRO_LENGTH))
+    }
+
+    fun useChip() {
+        when (chip) {
+            TvPlayerChip.INTRO -> skipIntro()
+            TvPlayerChip.NEXT -> onNextEpisode()
+            null -> Unit
+        }
     }
 
     fun scrub(direction: Int, repeats: Int) {
@@ -380,8 +410,9 @@ fun TvPlayerScreen(
             scrubbing = false
         }
     }
-    LaunchedEffect(player, controls, scrubbing) {
-        while ((controls || scrubbing) && player != null) {
+    val follows = controls || scrubbing || playback.episode != null
+    LaunchedEffect(player, follows) {
+        while (follows && player != null) {
             position = player.currentPosition
             duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
             delay(500)
@@ -435,7 +466,10 @@ fun TvPlayerScreen(
                     Key.DirectionDown -> { if (live) onZap(-1) else touch(); true }
                     Key.DirectionLeft -> { if (live) touch() else scrub(-1, repeats); true }
                     Key.DirectionRight -> { if (live) touch() else scrub(1, repeats); true }
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { touch(); true }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (chip != null && repeats == 0) useChip() else touch()
+                        true
+                    }
                     else -> false
                 }
             }
@@ -525,6 +559,16 @@ fun TvPlayerScreen(
                 )
             }
         }
+        AnimatedVisibility(
+            visible = chip != null && !controls && !scrubbing,
+            enter = fadeIn(tween(260)) + slideInVertically(tween(320)) { it / 2 },
+            exit = fadeOut(tween(200)),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 56.dp),
+        ) {
+            // Nothing else is on screen, so OK belongs to it without moving the focus.
+            TvPlayerChipButton(chip ?: TvPlayerChip.INTRO, standing = true, onClick = ::useChip)
+        }
+        if (speedTest != null) TvSpeedPanel(speedTest, onSpeedClose)
         if (choosing) {
             TvVersionPanel(
                 playback = playback,
@@ -605,111 +649,115 @@ fun TvPlayerScreen(
                     )
                 }
                 if (live && guide != null) TvGuide(guide.take(2))
+                if (chip != null) {
+                    TvPlayerChipButton(
+                        chip = chip,
+                        standing = false,
+                        focusRequester = chipRequester,
+                        below = timelineRequester,
+                        onClick = ::useChip,
+                        modifier = Modifier.align(Alignment.End),
+                    )
+                }
                 if (!live) {
                     TvTimeline(
                         position = pending ?: position,
                         duration = duration,
                         focusRequester = timelineRequester,
-                        below = if (offersIntro) introRequester else playRequester,
+                        below = playRequester,
+                        above = chipRequester.takeIf { chip != null },
                         onScrub = ::scrub,
                         onClick = onPlayPause,
                     )
                 }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp, horizontal = 4.dp)
-                        .focusGroup()
+                    modifier = Modifier.fillMaxWidth().focusGroup()
                 ) {
                     val place = playback.queue.indexOfFirst { it.key == playback.title.key }
                     val neighbours = live && place >= 0 && playback.queue.size > 1
                     fun neighbour(step: Int) =
                         playback.queue[(place + step).mod(playback.queue.size)].name
+                    val zapFocus = Modifier.onFocusChanged { onZapButton = it.hasFocus }
                     if (neighbours) {
-                        TvActionButton(
-                            text = stringResource(string.ui_action_previous_channel),
-                            supportingText = neighbour(-1),
+                        TvPlayerButton(
                             icon = Icons.Rounded.SkipPrevious,
+                            label = neighbour(-1),
                             onClick = { onZap(-1) },
-                            modifier = Modifier
-                                .widthIn(max = 280.dp)
-                                .onFocusChanged { onZapButton = it.hasFocus },
-                        )
-                    }
-                    if (offersIntro) {
-                        TvActionButton(
-                            text = stringResource(string.tv_player_skip_intro),
-                            icon = Icons.Rounded.FastForward,
-                            focusRequester = introRequester,
-                            onClick = ::skipIntro,
+                            modifier = zapFocus,
                         )
                     }
                     if (!live) {
-                        TvIconActionButton(
+                        TvPlayerButton(
                             icon = Icons.Rounded.Replay10,
-                            contentDescription = stringResource(string.tv_player_back),
+                            label = stringResource(string.tv_player_back),
                             onClick = { seek(-SEEK_STEP) },
                         )
                     }
-                    if (failed) {
-                        TvActionButton(
-                            text = stringResource(string.tv_player_try_again),
-                            icon = Icons.Rounded.Refresh,
-                            focusRequester = playRequester,
-                            onClick = onRetry,
-                        )
-                    } else TvIconActionButton(
-                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(
-                            if (isPlaying) string.tv_action_pause else string.tv_action_play
+                    TvPlayerButton(
+                        icon = when {
+                            failed -> Icons.Rounded.Refresh
+                            isPlaying -> Icons.Rounded.Pause
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        label = stringResource(
+                            when {
+                                failed -> string.tv_player_try_again
+                                isPlaying -> string.tv_action_pause
+                                else -> string.tv_action_play
+                            }
                         ),
-                        onClick = onPlayPause,
+                        onClick = if (failed) onRetry else onPlayPause,
                         focusRequester = playRequester,
                     )
                     if (!live) {
-                        TvIconActionButton(
+                        TvPlayerButton(
                             icon = Icons.Rounded.Forward10,
-                            contentDescription = stringResource(string.tv_player_forward),
+                            label = stringResource(string.tv_player_forward),
                             onClick = { seek(SEEK_STEP) },
                         )
                     }
                     if (neighbours) {
-                        TvActionButton(
-                            text = stringResource(string.ui_action_next_channel),
-                            supportingText = neighbour(1),
+                        TvPlayerButton(
                             icon = Icons.Rounded.SkipNext,
+                            label = neighbour(1),
                             onClick = { onZap(1) },
-                            modifier = Modifier
-                                .widthIn(max = 280.dp)
-                                .onFocusChanged { onZapButton = it.hasFocus },
+                            modifier = zapFocus,
                         )
                     }
-                    TvIconActionButton(
-                        icon = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = stringResource(
-                            if (favorite) string.tv_favorite_remove else string.tv_favorite_add
-                        ),
-                        onClick = onFavorite,
-                    )
-                    if (playback.episode != null &&
-                        playback.episodes.lastOrNull()?.id != playback.episode.id
-                    ) {
-                        TvActionButton(
-                            text = stringResource(string.tv_player_next),
+                    if (hasNext) {
+                        TvPlayerButton(
                             icon = Icons.Rounded.SkipNext,
+                            label = stringResource(string.tv_player_next),
                             onClick = onNextEpisode,
+                        )
+                    }
+                    if (live && lastChannel != null && lastChannel.key != playback.title.key) {
+                        TvPlayerButton(
+                            icon = Icons.Rounded.History,
+                            label = lastChannel.name,
+                            onClick = onLastChannel,
+                            modifier = zapFocus,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (playback.episodes.size > 1) {
+                        TvPlayerButton(
+                            icon = Icons.Rounded.VideoLibrary,
+                            label = stringResource(string.tv_player_episodes),
+                            active = showEpisodes,
+                            onClick = { showEpisodes = !showEpisodes },
                         )
                     }
                     val audio = tracks.options(C.TRACK_TYPE_AUDIO)
                     if (audio.size > 1) {
-                        TvActionButton(
-                            text = stringResource(
+                        TvPlayerButton(
+                            icon = Icons.Rounded.Audiotrack,
+                            label = stringResource(
                                 string.tv_player_audio,
                                 audio.firstOrNull { it.selected }.label(audio),
                             ),
-                            icon = Icons.Rounded.Audiotrack,
                             onClick = {
                                 player?.selectNext(C.TRACK_TYPE_AUDIO, audio, false)
                                     ?.let { preferences.edit { putString(audioKey, it) } }
@@ -718,71 +766,64 @@ fun TvPlayerScreen(
                     }
                     val text = tracks.options(C.TRACK_TYPE_TEXT)
                     if (text.isNotEmpty()) {
-                        TvActionButton(
-                            text = stringResource(
+                        TvPlayerButton(
+                            icon = Icons.Rounded.Subtitles,
+                            label = stringResource(
                                 string.tv_player_subtitle,
                                 text.firstOrNull { it.selected }?.label(text)
                                     ?: stringResource(string.tv_player_subtitle_off),
                             ),
-                            icon = Icons.Rounded.Subtitles,
+                            active = text.any { it.selected },
                             onClick = {
                                 player?.selectNext(C.TRACK_TYPE_TEXT, text, true)
                                     ?.let { preferences.edit { putString(textKey, it) } }
                             },
                         )
                     }
-                    TvIconActionButton(
-                        icon = Icons.AutoMirrored.Rounded.VolumeDown,
-                        contentDescription = stringResource(string.tv_player_volume_down),
-                        onClick = { context.changeVolume(AudioManager.ADJUST_LOWER) },
-                    )
-                    TvIconActionButton(
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = stringResource(string.tv_player_volume_up),
-                        onClick = { context.changeVolume(AudioManager.ADJUST_RAISE) },
-                    )
-                    TvActionButton(
-                        text = stringResource(string.tv_player_size, size.label()),
+                    if (playback.title.versions.size > 1) {
+                        TvPlayerButton(
+                            icon = Icons.Rounded.SwapHoriz,
+                            label = stringResource(string.tv_player_version) + " · " +
+                                playback.version.copyLabel(),
+                            onClick = { choosing = true },
+                        )
+                    }
+                    TvPlayerButton(
                         icon = Icons.Rounded.AspectRatio,
+                        label = stringResource(string.tv_player_size, size.label()),
                         onClick = {
                             size = TvVideoSize.entries[(size.ordinal + 1) % TvVideoSize.entries.size]
                             preferences.edit { putInt("size", size.ordinal) }
                         },
                     )
-                    if (live && lastChannel != null && lastChannel.key != playback.title.key) {
-                        TvActionButton(
-                            text = stringResource(string.tv_player_last_channel),
-                            supportingText = lastChannel.name,
-                            icon = Icons.Rounded.History,
-                            onClick = onLastChannel,
-                            modifier = Modifier
-                                .widthIn(max = 280.dp)
-                                .onFocusChanged { onZapButton = it.hasFocus },
-                        )
-                    }
-                    TvActionButton(
-                        text = if (sleep == null) {
+                    TvPlayerButton(
+                        icon = Icons.Rounded.Bedtime,
+                        label = if (sleep == null) {
                             stringResource(string.tv_player_sleep_off)
                         } else {
                             stringResource(string.tv_player_sleep, sleep)
                         },
-                        icon = Icons.Rounded.Bedtime,
-                        selected = sleep != null,
+                        active = sleep != null,
                         onClick = onSleep,
                     )
-                    if (playback.title.versions.size > 1) {
-                        TvActionButton(
-                            text = stringResource(string.tv_player_version),
-                            supportingText = playback.version.copyLabel(),
-                            icon = Icons.Rounded.SwapHoriz,
-                            onClick = { choosing = true },
-                            modifier = Modifier.widthIn(max = 280.dp),
+                    if (!live) {
+                        TvPlayerButton(
+                            icon = Icons.Rounded.Speed,
+                            label = stringResource(string.tv_speed_title),
+                            onClick = onSpeedTest,
                         )
                     }
+                    TvPlayerButton(
+                        icon = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        label = stringResource(
+                            if (favorite) string.tv_favorite_remove else string.tv_favorite_add
+                        ),
+                        active = favorite,
+                        onClick = onFavorite,
+                    )
                 }
-                if (playback.episodes.size > 1) {
+                if (playback.episodes.size > 1 && showEpisodes) {
                     val index = playback.episodes.indexOfFirst { it.id == playback.episode?.id }
-                    TvRowTitle(stringResource(string.tv_player_episodes))
                     LazyRow(
                         state = rememberLazyListState(index.coerceAtLeast(0)),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -801,6 +842,120 @@ fun TvPlayerScreen(
                 }
             }
         }
+    }
+}
+
+/** Just an icon until the focus comes; then it turns white and says what it does. */
+@Composable
+private fun TvPlayerButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    active: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    TvFocusTarget(
+        onClick = onClick,
+        onLongClick = null,
+        label = label,
+        selected = active,
+        focusRequester = focusRequester,
+        onFocusChange = { focused = it },
+        modifier = modifier
+            .height(40.dp)
+            .clip(CircleShape)
+            .background(if (focused) Color.White else Color.Transparent),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxHeight()
+                .animateContentSize(tween(180, easing = FastOutSlowInEasing))
+                .padding(horizontal = if (focused) 14.dp else 9.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = when {
+                    focused -> Color.Black
+                    active -> TvColors.Focus
+                    else -> Color.White.copy(alpha = 0.88f)
+                },
+                modifier = Modifier.size(22.dp),
+            )
+            if (focused) {
+                Text(
+                    text = label,
+                    color = Color.Black,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 230.dp),
+                )
+            }
+        }
+    }
+}
+
+/** [standing] alone over the picture, or above the bar together with the other controls. */
+@Composable
+private fun TvPlayerChipButton(
+    chip: TvPlayerChip,
+    standing: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    below: FocusRequester? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val lit = focused || standing
+    val label = stringResource(
+        if (chip == TvPlayerChip.INTRO) string.tv_player_skip_intro else string.tv_player_next
+    )
+    val shape = RoundedCornerShape(8.dp)
+    val look = modifier
+        .clip(shape)
+        .background(if (lit) Color.White else Color.Black.copy(alpha = 0.45f))
+        .border(1.dp, Color.White.copy(alpha = if (lit) 1f else 0.55f), shape)
+    val content = @Composable {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+        ) {
+            Text(
+                text = label,
+                color = if (lit) Color.Black else Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+            )
+            Icon(
+                Icons.Rounded.SkipNext,
+                null,
+                tint = if (lit) Color.Black else Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+    if (standing) {
+        Box(look) { content() }
+    } else {
+        TvFocusTarget(
+            onClick = onClick,
+            onLongClick = null,
+            label = label,
+            focusRequester = focusRequester,
+            onFocusChange = { focused = it },
+            modifier = look.focusProperties { if (below != null) down = below },
+            content = content,
+        )
     }
 }
 
@@ -961,11 +1116,6 @@ private fun TvVideoSize.label(): String = stringResource(
     }
 )
 
-private fun Context.changeVolume(direction: Int) {
-    val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
-}
-
 /** Says what went wrong in plain words, with the code that helps to track it down. */
 @Composable
 private fun failureText(error: PlaybackException): String {
@@ -1002,6 +1152,7 @@ private fun TvTimeline(
     duration: Long,
     focusRequester: FocusRequester,
     below: FocusRequester,
+    above: FocusRequester?,
     onScrub: (Int, Int) -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1014,7 +1165,10 @@ private fun TvTimeline(
         onFocusChange = { focused = it },
         modifier = Modifier
             .fillMaxWidth()
-            .focusProperties { down = below }
+            .focusProperties {
+                down = below
+                if (above != null) up = above
+            }
             .onPreviewKeyEvent { event ->
                 val direction = when (event.key) {
                     Key.DirectionLeft -> -1
@@ -1048,7 +1202,7 @@ private fun TvProgress(position: Long, duration: Long, active: Boolean) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(if (active) 10.dp else 6.dp)
+                    .height(if (active) 6.dp else 4.dp)
                     .clip(RoundedCornerShape(5.dp))
                     .background(Color.White.copy(alpha = 0.26f))
             ) {
@@ -1063,7 +1217,7 @@ private fun TvProgress(position: Long, duration: Long, active: Boolean) {
                 Box(
                     Modifier
                         .align(BiasAlignment(played * 2 - 1, 0f))
-                        .size(22.dp)
+                        .size(16.dp)
                         .clip(CircleShape)
                         .background(Color.White)
                 )
