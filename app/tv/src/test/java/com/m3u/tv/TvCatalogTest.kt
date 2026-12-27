@@ -139,4 +139,13 @@ class TvCatalogTest {
         assertEquals(listOf("Alfa", "Gama", "Delta", "Beta"), mixed.map { it.name })
         assertEquals(emptyList(), mixSlides())
     }
+
+    @Test
+    fun `stopping points read well and the credits count as the end`() {
+        assertEquals("14 min", shortTime(14 * 60_000L + 30_000))
+        assertEquals("1h05", shortTime(65 * 60_000L))
+        assertFalse(isFinished(80, 100))
+        assertTrue(isFinished(96, 100))
+        assertFalse(isFinished(10, 0))
+    }
 }

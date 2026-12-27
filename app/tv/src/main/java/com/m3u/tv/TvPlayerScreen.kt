@@ -53,7 +53,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.ContentScale
+import androidx.tv.material3.Icon
+import coil.compose.AsyncImage
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -139,6 +146,11 @@ fun TvPlayerScreen(
     onRetry: () -> Unit,
     onEpisode: (ContentEpisode) -> Unit,
     onClose: () -> Unit,
+    lastChannel: TvTitle?,
+    onLastChannel: () -> Unit,
+    sleep: Int?,
+    onSleep: () -> Unit,
+    onSeason: suspend (Int) -> Unit,
 ) {
     val live = playback.title.kind == TvKind.LIVE
     val sourceKey = playback.version.id to playback.episode?.id
@@ -151,6 +163,8 @@ fun TvPlayerScreen(
     var scrubbing by remember(sourceKey) { mutableStateOf(false) }
     var introStart by remember(sourceKey) { mutableStateOf<Long?>(null) }
     var introAdjusted by remember(sourceKey) { mutableStateOf(false) }
+    var applied by remember { mutableStateOf<Player?>(null) }
+    var browsedSeason by remember { mutableStateOf<Int?>(null) }
     var choosing by remember { mutableStateOf(false) }
     var onZapButton by remember { mutableStateOf(false) }
     var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
@@ -172,6 +186,30 @@ fun TvPlayerScreen(
     val introRequester = remember { FocusRequester() }
     val offersIntro = !failed && playback.episode != null && position < INTRO_WINDOW
     val view = LocalView.current
+
+    // What was chosen for this series or film is what it opens with the next time.
+    val audioKey = "audio:${playback.title.key}"
+    val textKey = "text:${playback.title.key}"
+    LaunchedEffect(player, tracks) {
+        val current = player ?: return@LaunchedEffect
+        if (live || applied === current || current.currentTracks.isEmpty) return@LaunchedEffect
+        applied = current
+        val all = current.currentTracks
+        preferences.getString(audioKey, null)?.let { wanted ->
+            all.options(C.TRACK_TYPE_AUDIO).withKeys().firstOrNull { it.first == wanted }
+                ?.let { current.select(C.TRACK_TYPE_AUDIO, it.second) }
+        }
+        preferences.getString(textKey, null)?.let { wanted ->
+            val option = all.options(C.TRACK_TYPE_TEXT).withKeys().firstOrNull { it.first == wanted }
+            if (wanted == TRACK_OFF || option != null) {
+                current.select(C.TRACK_TYPE_TEXT, option?.second)
+            }
+        }
+    }
+    LaunchedEffect(browsedSeason) { browsedSeason?.let { onSeason(it) } }
+    LaunchedEffect(playback.title.key, playback.episode?.season) {
+        playback.episode?.season?.let { onSeason(it) }
+    }
 
     fun touch() {
         controls = true
@@ -348,18 +386,19 @@ fun TvPlayerScreen(
         if (opening) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (controls) 6.dp else 14.dp),
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .align(if (controls) Alignment.TopCenter else Alignment.Center)
+                    .padding(top = if (controls) 20.dp else 0.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(TvColors.Background.copy(alpha = 0.82f))
-                    .padding(horizontal = 32.dp, vertical = 22.dp)
+                    .padding(horizontal = 32.dp, vertical = if (controls) 12.dp else 22.dp)
                     .widthIn(max = 320.dp)
             ) {
                 Text(
                     text = stringResource(string.tv_percent, loaded),
                     color = TvColors.TextPrimary,
-                    fontSize = 38.sp,
+                    fontSize = if (controls) 26.sp else 38.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = TvFonts.Body,
                 )
@@ -376,10 +415,11 @@ fun TvPlayerScreen(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .align(Alignment.TopCenter)
+                    .padding(top = 20.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(TvColors.Background.copy(alpha = 0.92f))
-                    .padding(horizontal = 28.dp, vertical = 22.dp)
+                    .padding(horizontal = 28.dp, vertical = 14.dp)
                     .widthIn(max = 560.dp)
             ) {
                 Text(
@@ -435,7 +475,7 @@ fun TvPlayerScreen(
                             1f to Color.Black.copy(alpha = 0.92f),
                         )
                     )
-                    .padding(start = 48.dp, end = 48.dp, top = 64.dp, bottom = 32.dp)
+                    .padding(start = 48.dp, end = 48.dp, top = 48.dp, bottom = 24.dp)
             ) {
                 Text(
                     text = playback.episode?.title?.takeIf { it.isNotBlank() }
@@ -566,7 +606,10 @@ fun TvPlayerScreen(
                                 audio.firstOrNull { it.selected }.label(audio),
                             ),
                             icon = Icons.Rounded.Audiotrack,
-                            onClick = { player?.selectNext(C.TRACK_TYPE_AUDIO, audio, false) },
+                            onClick = {
+                                player?.selectNext(C.TRACK_TYPE_AUDIO, audio, false)
+                                    ?.let { preferences.edit { putString(audioKey, it) } }
+                            },
                         )
                     }
                     val text = tracks.options(C.TRACK_TYPE_TEXT)
@@ -578,7 +621,10 @@ fun TvPlayerScreen(
                                     ?: stringResource(string.tv_player_subtitle_off),
                             ),
                             icon = Icons.Rounded.Subtitles,
-                            onClick = { player?.selectNext(C.TRACK_TYPE_TEXT, text, true) },
+                            onClick = {
+                                player?.selectNext(C.TRACK_TYPE_TEXT, text, true)
+                                    ?.let { preferences.edit { putString(textKey, it) } }
+                            },
                         )
                     }
                     TvIconActionButton(
@@ -599,7 +645,28 @@ fun TvPlayerScreen(
                             preferences.edit { putInt("size", size.ordinal) }
                         },
                     )
-                    if (playback.title.versions.size > 1 && playback.episode == null) {
+                    if (live && lastChannel != null && lastChannel.key != playback.title.key) {
+                        TvActionButton(
+                            text = stringResource(string.tv_player_last_channel),
+                            supportingText = lastChannel.name,
+                            icon = Icons.Rounded.History,
+                            onClick = onLastChannel,
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .onFocusChanged { onZapButton = it.hasFocus },
+                        )
+                    }
+                    TvActionButton(
+                        text = if (sleep == null) {
+                            stringResource(string.tv_player_sleep_off)
+                        } else {
+                            stringResource(string.tv_player_sleep, sleep)
+                        },
+                        icon = Icons.Rounded.Bedtime,
+                        selected = sleep != null,
+                        onClick = onSleep,
+                    )
+                    if (playback.title.versions.size > 1) {
                         TvActionButton(
                             text = stringResource(string.tv_player_version),
                             supportingText = playback.version.copyLabel(),
@@ -619,17 +686,75 @@ fun TvPlayerScreen(
                         modifier = Modifier.focusGroup(),
                     ) {
                         items(playback.episodes, key = { it.id }) { episode ->
-                            TvActionButton(
-                                text = "${episode.season}x${episode.number}  ${episode.title}".trim(),
-                                icon = Icons.Rounded.PlayArrow,
-                                selected = episode.id == playback.episode?.id,
+                            TvEpisodeCard(
+                                episode = episode,
+                                playing = episode.id == playback.episode?.id,
+                                onFocus = { browsedSeason = episode.season },
                                 onClick = { onEpisode(episode) },
-                                modifier = Modifier.widthIn(max = 300.dp),
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TvEpisodeCard(
+    episode: ContentEpisode,
+    playing: Boolean,
+    onFocus: () -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val name = "${episode.season}x${episode.number}  ${episode.title}".trim()
+    val shape = RoundedCornerShape(12.dp)
+    TvFocusTarget(
+        onClick = onClick,
+        onLongClick = null,
+        label = name,
+        selected = playing,
+        onFocusChange = {
+            focused = it
+            if (it) onFocus()
+        },
+        modifier = Modifier
+            .width(168.dp)
+            .clip(shape)
+            .background(if (focused) TvColors.Focus else TvColors.Surface.copy(alpha = 0.86f))
+            .border(
+                width = if (playing || focused) 2.dp else 1.dp,
+                color = if (playing || focused) TvColors.Focus else Color.White.copy(alpha = 0.08f),
+                shape = shape,
+            ),
+    ) {
+        Column {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(88.dp)
+                    .background(TvColors.SurfaceRaised)
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = TvColors.TextMuted)
+                AsyncImage(
+                    model = episode.image,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Text(
+                text = name,
+                color = if (focused) TvColors.OnFocus else TvColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            )
         }
     }
 }
@@ -670,23 +795,21 @@ private fun TvVersionPanel(
                 val playing = index == current
                 val measured = "${videoSize.width} × ${videoSize.height}"
                     .takeIf { playing && videoSize.width > 0 }
-                TvActionButton(
+                TvCopyRow(
+                    cover = item.cover,
                     text = listOfNotNull(
                         stringResource(string.tv_version_playing).takeIf { playing },
                         item.copyLabel(),
                         measured,
                     ).joinToString(" · "),
-                    supportingText = listOfNotNull(
-                        listNames[item.playlistUrl],
-                        item.category.trim().ifBlank { null },
-                        item.rawTitle.trim(),
-                    ).joinToString(" · "),
-                    icon = if (playing) Icons.Rounded.PlayArrow else Icons.Rounded.SwapHoriz,
+                    source = copySource(item, listNames),
+                    playing = playing,
                     focusRequester = requester.takeIf { index == current.coerceAtLeast(0) },
                     onClick = {
                         onDismiss()
                         if (!playing) onVersion(item)
                     },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -888,16 +1011,34 @@ private fun TrackOption?.label(all: List<TrackOption>): String {
         ?: stringResource(string.tv_player_track, all.indexOf(this).coerceAtLeast(0) + 1)
 }
 
-private fun Player.selectNext(type: Int, options: List<TrackOption>, canDisable: Boolean) {
+/** The language names a track best; without one, its label or its place in the file does. */
+private fun List<TrackOption>.withKeys(): List<Pair<String, TrackOption>> =
+    mapIndexed { index, option ->
+        val base = option.language?.takeUnless { it == "und" } ?: option.name ?: "track"
+        val twin = take(index).count { it.language == option.language && it.name == option.name }
+        "$base|${option.name.orEmpty()}|$twin" to option
+    }
+
+/** Moves to the next track and returns the key it can be found by again. */
+private fun Player.selectNext(type: Int, options: List<TrackOption>, canDisable: Boolean): String {
     val next = options.indexOfFirst { it.selected } + 1
-    val builder = trackSelectionParameters.buildUpon().clearOverridesOfType(type)
     if (next >= options.size && canDisable) {
-        builder.setTrackTypeDisabled(type, true)
-    } else {
-        val option = options[next % options.size]
-        builder
-            .setTrackTypeDisabled(type, false)
-            .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index))
+        select(type, null)
+        return TRACK_OFF
+    }
+    val (key, option) = options.withKeys()[next % options.size]
+    select(type, option)
+    return key
+}
+
+private fun Player.select(type: Int, option: TrackOption?) {
+    val builder = trackSelectionParameters.buildUpon()
+        .clearOverridesOfType(type)
+        .setTrackTypeDisabled(type, option == null)
+    if (option != null) {
+        builder.setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index))
     }
     trackSelectionParameters = builder.build()
 }
+
+private const val TRACK_OFF = "off"

@@ -115,6 +115,7 @@ fun TvHomeScreen(
     onFavorite: (TvTitle) -> Unit,
     onDeep: (Boolean) -> Unit,
     onForget: (TvTitle) -> Unit,
+    onResume: (TvTitle) -> Unit,
 ) {
     val context = LocalContext.current
     val favorites = remember(state.live, state.movies, state.series, state.favoriteIds) {
@@ -192,6 +193,14 @@ fun TvHomeScreen(
         target = if (startsOnSlide) slideRequester else restoreRequester,
         fallback = tabs,
     )
+    // The very first films may arrive after the rows: untouched, the screen moves up to them.
+    LaunchedEffect(slide != null) {
+        val untouched = focusedTitle?.key == first.second.key && depth == 0 && !stillThere
+        if (slide != null && !startsOnSlide && untouched) {
+            withFrameNanos { }
+            runCatching { slideRequester.requestFocus() }
+        }
+    }
     LaunchedEffect(refocus) {
         if (refocus == 0) return@LaunchedEffect
         repeat(12) {
@@ -258,6 +267,9 @@ fun TvHomeScreen(
                 TvTitleSummary(
                     title = shown,
                     details = information,
+                    note = state.resume[shown.key]
+                        ?.takeIf { restingOnRecent(memory) }
+                        ?.let { resumeText(it) },
                     hint = stringResource(
                         when {
                             restingOnRecent(memory) -> string.tv_home_hint_recent
@@ -316,6 +328,7 @@ fun TvHomeScreen(
                     heading = heading,
                     titles = titles,
                     ranked = id.startsWith(CHART),
+                    progress = if (id == RECENT) state.resume else emptyMap(),
                     favoriteIds = state.favoriteIds,
                     restoreKey = restoreKey,
                     restoreRequester = restoreRequester,
@@ -324,7 +337,13 @@ fun TvHomeScreen(
                         memory.save(HOME, key)
                         moveTo(index)
                     },
-                    onClick = { title -> onPlay(title, titles.filter { it.kind == TvKind.LIVE }) },
+                    onClick = { title ->
+                        if (id == RECENT) {
+                            onResume(title)
+                        } else {
+                            onPlay(title, titles.filter { it.kind == TvKind.LIVE })
+                        }
+                    },
                     onLongClick = { title -> if (id == RECENT) menu = title else onFavorite(title) },
                 )
             }
@@ -391,6 +410,26 @@ fun TvHomeScreen(
 
 private fun restingOnRecent(memory: TvFocusMemory): Boolean =
     memory.get(HOME)?.startsWith("$RECENT|") == true
+
+/** "Parou em 1h12 · faltam 38 min", or the episode and its minute. */
+@Composable
+private fun resumeText(mark: TvResume): String {
+    val stopped = when {
+        mark.position <= 0 -> stringResource(string.tv_resume_next)
+        mark.duration > mark.position -> stringResource(
+            string.tv_resume_left,
+            shortTime(mark.position),
+            shortTime(mark.duration - mark.position),
+        )
+        else -> stringResource(string.tv_resume_stopped, shortTime(mark.position))
+    }
+    if (mark.season == null || mark.number == null) return stopped
+    return listOfNotNull(
+        stringResource(string.tv_resume_episode, mark.season, mark.number),
+        mark.episodeTitle?.ifBlank { null },
+        stopped,
+    ).joinToString(" · ")
+}
 
 /** "Em breve · estreia 14/01/2027" */
 @Composable
@@ -507,6 +546,7 @@ fun TvTitleSummary(
     details: ContentDetails?,
     hint: String?,
     modifier: Modifier = Modifier,
+    note: String? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
         Text(
@@ -537,6 +577,7 @@ fun TvTitleSummary(
                 .filter { it.isNotBlank() }
                 .forEach { TvMeta(it, TvColors.TextSecondary) }
         }
+        note?.let { TvMeta(it, TvColors.Focus) }
         details?.plot?.let { plot ->
             Text(
                 text = plot,
@@ -544,7 +585,7 @@ fun TvTitleSummary(
                 fontSize = 15.sp,
                 lineHeight = 21.sp,
                 fontFamily = TvFonts.Body,
-                maxLines = 3,
+                maxLines = if (note == null) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 500.dp),
             )
@@ -839,7 +880,13 @@ private fun TvPreviewPane(
             }
             when {
                 title == null -> TvMeta(stringResource(string.tv_preview_hint), TvColors.TextSecondary)
-                playbackState != androidx.media3.common.Player.STATE_READY || playing == null ->
+                // Until the picture comes, the channel's own logo says where one is.
+                playing == null -> AsyncImage(
+                    model = title.cover,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().padding(48.dp),
+                )
+                playbackState != androidx.media3.common.Player.STATE_READY ->
                     TvBar(null, Modifier.width(120.dp), height = 4.dp)
             }
         }
@@ -1265,6 +1312,9 @@ fun TvDetailsScreen(
     onFavorite: () -> Unit,
     onSeason: suspend (Int) -> Unit,
     onStill: (String?) -> Unit,
+    copy: TvItem,
+    listNames: Map<String, String>,
+    onCopy: (TvItem) -> Unit,
 ) {
     var focusedEpisode by remember(title.key) { mutableStateOf<ContentEpisode?>(null) }
     val still = focusedEpisode?.let { wanted ->
@@ -1287,7 +1337,7 @@ fun TvDetailsScreen(
         ready = !series || episodes.isNotEmpty() || detailsLoaded,
         target = if (series && episodes.isEmpty()) secondary else primary,
     )
-    LaunchedEffect(title.key, season, detailsLoaded) {
+    LaunchedEffect(title.key, season, detailsLoaded, copy.streamId) {
         if (detailsLoaded && season != null) onSeason(season)
     }
 
@@ -1337,7 +1387,7 @@ fun TvDetailsScreen(
                 )
             }
         }
-        if (!series && title.versions.size > 1) {
+        if (title.versions.size > 1) {
             item(key = "versions") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvRowTitle(stringResource(string.tv_versions), Modifier.padding(start = 48.dp, top = 6.dp))
@@ -1350,12 +1400,17 @@ fun TvDetailsScreen(
                         modifier = Modifier.focusGroup()
                     ) {
                         items(title.versions, key = { it.id }) { version ->
-                            TvActionButton(
-                                text = versionLabel(version, dubbed, subtitled, cinema),
-                                supportingText = version.category,
-                                icon = Icons.Rounded.PlayArrow,
-                                onClick = { onPlay(version) },
-                                modifier = Modifier.widthIn(max = 300.dp),
+                            val current = series && version.streamId == copy.streamId
+                            TvCopyRow(
+                                cover = version.cover,
+                                text = listOfNotNull(
+                                    stringResource(string.tv_copy_current).takeIf { current },
+                                    versionLabel(version, dubbed, subtitled, cinema),
+                                ).joinToString(" · "),
+                                source = copySource(version, listNames),
+                                playing = current,
+                                onClick = { if (series) onCopy(version) else onPlay(version) },
+                                modifier = Modifier.width(320.dp),
                             )
                         }
                     }
@@ -1412,6 +1467,12 @@ fun TvDetailsScreen(
         }
     }
 }
+
+internal fun copySource(item: TvItem, listNames: Map<String, String>): String = listOfNotNull(
+    listNames[item.playlistUrl],
+    item.category.trim().ifBlank { null },
+    item.rawTitle.trim(),
+).joinToString(" · ")
 
 @Composable
 private fun TvEpisodeRow(
@@ -1612,6 +1673,7 @@ fun TvSettingsScreen(
     onExtensions: () -> Unit,
     onTmdbKey: (String) -> Unit,
     onToggleUpdate: () -> Unit,
+    onCheckApp: () -> Unit,
 ) {
     var tmdbKey by remember { mutableStateOf("") }
     val requester = remember { FocusRequester() }
@@ -1656,6 +1718,11 @@ fun TvSettingsScreen(
             },
             icon = Icons.Rounded.LocationOn,
             onClick = onToggleWeather,
+        )
+        TvActionButton(
+            text = stringResource(string.tv_settings_app, BuildConfig.VERSION_NAME),
+            icon = Icons.Rounded.Refresh,
+            onClick = onCheckApp,
         )
         TvActionButton(
             text = stringResource(string.tv_settings_add),

@@ -1,5 +1,7 @@
 package com.m3u.tv
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.content.Intent
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
@@ -83,6 +85,25 @@ fun App(
     val playOrOpen: (TvTitle, List<TvTitle>) -> Unit = { title, queue ->
         if (title.kind == TvKind.SERIES) opened = title else libraryViewModel.play(title, queue = queue)
     }
+    val seriesCopy by libraryViewModel.seriesCopy.collectAsStateWithLifecycle()
+    val lastChannel by libraryViewModel.lastChannel.collectAsStateWithLifecycle()
+    val sleep by libraryViewModel.sleep.collectAsStateWithLifecycle()
+    val leaveApp by libraryViewModel.leaveApp.collectAsStateWithLifecycle()
+    val openRequest by libraryViewModel.openRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(openRequest) {
+        openRequest?.let {
+            opened = it
+            libraryViewModel.openRequestDone()
+        }
+    }
+    LaunchedEffect(leaveApp) {
+        if (!leaveApp) return@LaunchedEffect
+        libraryViewModel.leftApp()
+        generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.finish()
+    }
     // Leaving the app frees the connection, which many lists allow only once.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { libraryViewModel.stop() }
     LaunchedEffect(library.hasPlaylists) {
@@ -161,7 +182,12 @@ fun App(
                         playing.title, playing.version, playing.episodes, episode,
                     )
                 },
-                playback = playing,
+                playback = playing.withPictures(details[playing.title.key]),
+                lastChannel = lastChannel?.first,
+                onLastChannel = libraryViewModel::playLastChannel,
+                sleep = sleep,
+                onSleep = libraryViewModel::turnSleepTimer,
+                onSeason = { season -> libraryViewModel.loadSeason(playing.title, season) },
                 player = player,
                 isPlaying = isPlaying,
                 playbackState = playbackState,
@@ -205,12 +231,17 @@ fun App(
                     details = details[title.key],
                     detailsLoaded = loaded,
                     favorite = title.versions.any { it.id in library.favoriteIds },
-                    lastEpisodeId = libraryViewModel.lastEpisodeId(title.best),
+                    lastEpisodeId = libraryViewModel.lastEpisodeId(
+                        remember(title.key, seriesCopy) { libraryViewModel.copyInUse(title) }
+                    ),
+                    copy = remember(title.key, seriesCopy) { libraryViewModel.copyInUse(title) },
+                    listNames = library.listNames,
+                    onCopy = { item -> libraryViewModel.chooseCopy(title, item) },
                     onPlay = { version -> libraryViewModel.play(shown, version) },
                     onPlayEpisode = { episode ->
                         libraryViewModel.playEpisode(
                             title = title,
-                            version = title.best,
+                            version = libraryViewModel.copyInUse(title),
                             episodes = details[title.key]?.episodes.orEmpty(),
                             episode = episode,
                         )
@@ -258,6 +289,12 @@ fun App(
                                 onBackdrop = { backdrop = it },
                                 onDeep = { homeDeep = it },
                                 onForget = libraryViewModel::forget,
+                                onResume = { title ->
+                                    if (!libraryViewModel.resume(title)) {
+                                        playOrOpen(title, emptyList())
+                                    }
+                                },
+                                onCheckApp = { libraryViewModel.checkApp(asked = true) },
                                 onNeedDetails = libraryViewModel::loadDetails,
                                 onPlayOrOpen = playOrOpen,
                                 onOpen = open,
@@ -292,6 +329,15 @@ fun App(
             }
         }
 
+        library.update?.takeIf { playback == null && library.hasPlaylists == true && !addingList }
+            ?.let { update ->
+                TvUpdatePanel(
+                    update = update,
+                    onInstall = libraryViewModel::installUpdate,
+                    onLater = libraryViewModel::postponeUpdate,
+                )
+            }
+
         // The phone pairing code belongs to the extensions screen and nowhere else.
         val settingUp = playback == null && showExtensions
         remoteControlCode?.takeIf { settingUp }?.let { code ->
@@ -319,6 +365,13 @@ fun App(
     }
 }
 
+/** Pictures and names found after the film opened reach the row of episodes as well. */
+private fun TvPlayback.withPictures(details: ContentDetails?): TvPlayback {
+    if (episodes.isEmpty() || details == null) return this
+    val known = details.episodes.associateBy { it.id }
+    return copy(episodes = episodes.map { known[it.id] ?: it })
+}
+
 @Composable
 private fun BrowseDestination(
     destination: TvDestination,
@@ -330,6 +383,8 @@ private fun BrowseDestination(
     onBackdrop: (TvBackdropArt?) -> Unit,
     onDeep: (Boolean) -> Unit,
     onForget: (TvTitle) -> Unit,
+    onResume: (TvTitle) -> Unit,
+    onCheckApp: () -> Unit,
     onNeedDetails: suspend (TvTitle) -> Unit,
     onPlayOrOpen: (TvTitle, List<TvTitle>) -> Unit,
     onOpen: (TvTitle, List<TvTitle>) -> Unit,
@@ -353,6 +408,7 @@ private fun BrowseDestination(
             onBackdrop = onBackdrop,
             onDeep = onDeep,
             onForget = onForget,
+            onResume = onResume,
             onNeedDetails = onNeedDetails,
             onPlay = onPlayOrOpen,
             onFavorite = onFavorite,
@@ -403,6 +459,7 @@ private fun BrowseDestination(
             onExtensions = onExtensions,
             onTmdbKey = onTmdbKey,
             onToggleUpdate = onToggleUpdate,
+            onCheckApp = onCheckApp,
         )
     }
 }

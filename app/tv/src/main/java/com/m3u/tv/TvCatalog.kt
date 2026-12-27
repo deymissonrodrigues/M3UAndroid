@@ -280,3 +280,29 @@ internal fun mixSlides(vararg groups: List<TvSlide>): List<TvSlide> =
 
 /** Episode pictures come small for the list; behind the text they need their full size. */
 internal fun fullSizeStill(url: String): String = url.replace("/t/p/w300/", "/t/p/original/")
+
+/** Where somebody stopped. At position zero, a series is waiting on its next episode. */
+@Immutable
+@Serializable
+data class TvResume(
+    val position: Long,
+    val duration: Long,
+    val season: Int? = null,
+    val number: Int? = null,
+    val episodeId: String? = null,
+    val episodeTitle: String? = null,
+) {
+    val fraction: Float
+        get() = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val finished: Boolean get() = isFinished(position, duration)
+}
+
+/** The closing credits do not count as something left to watch. */
+internal fun isFinished(position: Long, duration: Long): Boolean =
+    duration > 0 && position >= duration * 95 / 100
+
+/** 14 min, 1h05. */
+internal fun shortTime(millis: Long): String {
+    val minutes = (millis / 60_000).coerceAtLeast(0)
+    return if (minutes < 60) "$minutes min" else "${minutes / 60}h%02d".format(minutes % 60)
+}

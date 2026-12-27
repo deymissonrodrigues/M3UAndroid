@@ -247,4 +247,25 @@
     <string name="tv_version_playing">Playing now</string>
     <string name="tv_version_unknown">Unknown quality</string>
     <string name="tv_player_skip_intro">Skip intro</string>
+    <string name="tv_copy_empty">This copy has no episodes right now.</string>
+    <string name="tv_copy_missing">This copy does not have this episode.</string>
+    <string name="tv_copy_current">In use</string>
+    <string name="tv_sleep_soon">The app will close in 1 minute.</string>
+    <string name="tv_player_sleep_off">Sleep timer: off</string>
+    <string name="tv_player_sleep">Sleep in %1$d min</string>
+    <string name="tv_player_last_channel">Last channel</string>
+    <string name="tv_resume_left">Stopped at %1$s · %2$s left</string>
+    <string name="tv_resume_stopped">Stopped at %1$s</string>
+    <string name="tv_resume_next">Next episode</string>
+    <string name="tv_resume_episode">S%1$d E%2$d</string>
+    <string name="tv_settings_app">Look for a new version (current: %1$s)</string>
+    <string name="tv_update_title">Version %1$s available</string>
+    <string name="tv_update_keeps">Installs over this one. Your list and favorites stay.</string>
+    <string name="tv_update_install">Update now</string>
+    <string name="tv_update_later">Later</string>
+    <string name="tv_update_downloading">Downloading %1$d%%</string>
+    <string name="tv_update_failed">The download failed. Try again.</string>
+    <string name="tv_update_permission">Allow this app to install apps, then come back and press Update now again.</string>
+    <string name="tv_update_none">You already have the newest version.</string>
+    <string name="tv_update_unknown">Could not check right now.</string>
 </resources>

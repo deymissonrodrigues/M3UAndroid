@@ -1,6 +1,7 @@
 package com.m3u.tv
 
 import android.content.Context
+import android.content.Intent
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
@@ -31,6 +32,7 @@ import com.m3u.data.parser.xtream.XtreamEpisodeInfo
 import com.m3u.data.parser.xtream.XtreamInput
 import com.m3u.data.repository.channel.ChannelRepository
 import com.m3u.data.repository.discover.AccountCheck
+import com.m3u.data.repository.discover.AppRelease
 import com.m3u.data.repository.discover.ContentDetails
 import com.m3u.data.repository.discover.ContentEpisode
 import com.m3u.data.repository.discover.DiscoverRepository
@@ -84,6 +86,9 @@ data class TvLibraryState(
     val listNames: Map<String, String> = emptyMap(),
     val local: List<TvTitle> = emptyList(),
     val recent: List<TvTitle> = emptyList(),
+    /** Where each title of [recent] stopped, by its key. */
+    val resume: Map<String, TvResume> = emptyMap(),
+    val update: TvAppUpdate? = null,
     /** Kept out of every shared list: only their own folders, at the end, show them. */
     val adults: List<TvTitle> = emptyList(),
     val favoriteIds: Set<Int> = emptySet(),
@@ -101,6 +106,15 @@ data class TvLibraryState(
             title.versions.any { it.id in favoriteIds }
         }
 }
+
+/** A newer version of this app. [percent] is there while it is being downloaded. */
+@Immutable
+data class TvAppUpdate(
+    val release: AppRelease,
+    val percent: Int? = null,
+    val failed: Boolean = false,
+    val needsPermission: Boolean = false,
+)
 
 enum class TvSyncStage { CHECKING, CONNECTING, CHANNELS, MOVIES, SERIES, SAVING, ORGANIZING }
 
@@ -176,6 +190,25 @@ class TvLibraryViewModel @Inject constructor(
     private val _guide = MutableStateFlow<Pair<String, List<GuideEntry>>?>(null)
     val guide: StateFlow<Pair<String, List<GuideEntry>>?> = _guide.asStateFlow()
 
+    /** The copy each series is being watched from, by the number the server gives it. */
+    private val _seriesCopy = MutableStateFlow<Map<String, String>>(emptyMap())
+    val seriesCopy: StateFlow<Map<String, String>> = _seriesCopy.asStateFlow()
+
+    /** The channel that was on before this one, with the list it came from. */
+    private val _lastChannel = MutableStateFlow<Pair<TvTitle, List<TvTitle>>?>(null)
+    val lastChannel: StateFlow<Pair<TvTitle, List<TvTitle>>?> = _lastChannel.asStateFlow()
+    private var currentChannel: Pair<TvTitle, List<TvTitle>>? = null
+
+    /** Minutes chosen for the sleep timer, or null when it is off. */
+    private val _sleep = MutableStateFlow<Int?>(null)
+    val sleep: StateFlow<Int?> = _sleep.asStateFlow()
+    private val _leaveApp = MutableStateFlow(false)
+    val leaveApp: StateFlow<Boolean> = _leaveApp.asStateFlow()
+
+    /** A series that could not go on by itself and needs its own screen. */
+    private val _openRequest = MutableStateFlow<TvTitle?>(null)
+    val openRequest: StateFlow<TvTitle?> = _openRequest.asStateFlow()
+
     val playbackError: StateFlow<PlaybackException?> = playerManager.playbackException
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -187,6 +220,8 @@ class TvLibraryViewModel @Inject constructor(
     private var cinemaEntries: List<TrendingEntry> = emptyList()
     private var soonEntries: List<TrendingEntry> = emptyList()
     private var watchJob: Job? = null
+    private var sleepJob: Job? = null
+    private var updateJob: Job? = null
     private var chartEntries: List<Triple<String, Boolean, List<TrendingEntry>>> = emptyList()
     private val latest = java.util.concurrent.ConcurrentHashMap<String, List<LatestEntry>>()
     private val fullyLoaded = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -209,6 +244,7 @@ class TvLibraryViewModel @Inject constructor(
         observeEndOfEpisode()
         startWeather()
         loadTrending()
+        checkApp(asked = false)
     }
 
     private suspend fun restoreSnapshot() = withContext(Dispatchers.IO) {
@@ -226,6 +262,7 @@ class TvLibraryViewModel @Inject constructor(
                 recent = saved.recent,
                 charts = saved.charts,
                 slides = saved.slides,
+                resume = resumeOf(saved.recent),
             )
         }
     }
@@ -278,6 +315,7 @@ class TvLibraryViewModel @Inject constructor(
                                 tmdbEnabled = it.tmdbEnabled,
                                 updateOnOpen = it.updateOnOpen,
                                 opening = it.opening,
+                                update = it.update,
                             )
                         }
                         return@collectLatest
@@ -504,15 +542,18 @@ class TvLibraryViewModel @Inject constructor(
             slides(TvSlideKind.CINEMA, cinemaEntries),
             slides(TvSlideKind.SOON, soonEntries),
         )
+        val recent = recentTitles(state.value, index)
+        val resume = resumeOf(recent)
         _state.update {
             it.copy(
+                resume = resume,
                 slides = slides,
                 latestMovies = latestMovies,
                 latestSeries = newest(series = true),
                 trending = matched.map { (title, _) -> title }.take(ROW_LIMIT)
                     .ifEmpty { it.trending },
                 charts = charts.ifEmpty { it.charts },
-                recent = recentTitles(it, index),
+                recent = recent,
             )
         }
         saveSnapshot()
@@ -648,7 +689,7 @@ class TvLibraryViewModel @Inject constructor(
 
     suspend fun loadDetails(title: TvTitle) {
         if (title.kind == TvKind.LIVE || title.key in fullyLoaded) return
-        val item = title.best
+        val item = copyInUse(title)
         val fromServer = item.relationId?.let { discoverRepository.details(item.playlistUrl, it) }
         val key = preferences.getString(KEY_TMDB, null).orEmpty()
         val fromTmdb = if (key.isNotBlank() && !title.adult) {
@@ -682,6 +723,55 @@ class TvLibraryViewModel @Inject constructor(
                 backdrop = fromTmdb?.backdrop ?: loaded.backdrop ?: earlier?.backdrop,
             ))
         }
+    }
+
+    /** The copy of a series that was chosen for it, or simply the best one. */
+    fun copyInUse(title: TvTitle): TvItem {
+        if (title.kind != TvKind.SERIES || title.versions.size < 2) return title.best
+        val chosen = _seriesCopy.value[title.key]
+            ?: preferences.getString(KEY_SERIES_COPY + title.key, null)
+        return title.versions.firstOrNull { it.streamId == chosen } ?: title.best
+    }
+
+    /** Moves a series to another copy, keeping names and pictures already found. */
+    suspend fun useCopy(title: TvTitle, item: TvItem): Boolean {
+        val known = details.value[title.key]
+        if (copyInUse(title).streamId == item.streamId && known?.episodes?.isNotEmpty() == true) {
+            return true
+        }
+        val loaded = item.relationId
+            ?.let { discoverRepository.details(item.playlistUrl, it) }
+            ?.episodes
+            .orEmpty()
+        if (loaded.isEmpty()) {
+            notify(com.m3u.i18n.R.string.tv_copy_empty)
+            return false
+        }
+        val earlier = known?.episodes.orEmpty().associateBy { it.season to it.number }
+        val episodes = loaded.map { episode ->
+            val same = earlier[episode.season to episode.number]
+            episode.copy(
+                title = episodeName(episode.title, title.name).ifBlank { same?.title.orEmpty() },
+                plot = episode.plot ?: same?.plot,
+                image = same?.image ?: episode.image,
+                minutes = episode.minutes ?: same?.minutes,
+            )
+        }
+        loadedSeasons.removeAll { it.startsWith("${title.key}#") }
+        _details.update {
+            it + (title.key to (it[title.key] ?: ContentDetails()).copy(episodes = episodes))
+        }
+        _seriesCopy.update { it + (title.key to item.streamId) }
+        preferences.edit { putString(KEY_SERIES_COPY + title.key, item.streamId) }
+        return true
+    }
+
+    fun chooseCopy(title: TvTitle, item: TvItem) {
+        viewModelScope.launch { useCopy(title, item) }
+    }
+
+    private fun notify(message: Int) {
+        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
     }
 
     /** Names, plots and pictures the provider left out of the episodes of one season. */
@@ -743,10 +833,83 @@ class TvLibraryViewModel @Inject constructor(
         val current = _playback.value
         if (current?.preview == true && current.title.key == title.key && title.kind == TvKind.LIVE) {
             _playback.value = current.copy(preview = false, fromPreview = true, queue = queue)
-            rememberLater(current.version, null)
+            enterChannel(title, queue)
             return
         }
+        if (title.kind == TvKind.LIVE) enterChannel(title, queue)
         launchPlayback(TvPlayback(title, version ?: title.best, queue = queue), rank = version == null)
+    }
+
+    private fun enterChannel(title: TvTitle, queue: List<TvTitle>) {
+        if (title.adult) return
+        val before = currentChannel
+        if (before != null && before.first.key != title.key) _lastChannel.value = before
+        currentChannel = title to queue
+    }
+
+    fun playLastChannel() {
+        val (title, queue) = _lastChannel.value ?: return
+        play(title, queue = queue)
+    }
+
+    /**
+     * Goes on from where it stopped: a film at its minute, a series at its episode. False when
+     * nothing is known about it yet.
+     */
+    fun resume(title: TvTitle): Boolean {
+        val item = title.versions.firstOrNull { resumeAt(it) != null } ?: return false
+        val mark = resumeAt(item) ?: return false
+        val startAt = mark.position.takeIf { it > 0 }
+        if (title.kind != TvKind.SERIES) {
+            launchPlayback(TvPlayback(title, item), rank = false, startAt = startAt)
+            return true
+        }
+        playJob?.cancel()
+        watchJob?.cancel()
+        _playback.value = TvPlayback(title, item)
+        playJob = viewModelScope.launch {
+            loadDetails(title)
+            useCopy(title, item)
+            val episodes = details.value[title.key]?.episodes.orEmpty()
+            val episode = episodes.firstOrNull { it.id == mark.episodeId }
+                ?: episodes.firstOrNull { it.season == mark.season && it.number == mark.number }
+            if (episode == null) {
+                _playback.value = null
+                _openRequest.value = title
+            } else {
+                begin(TvPlayback(title, item, episodes, episode), rank = false, startAt = startAt)
+            }
+        }
+        return true
+    }
+
+    fun openRequestDone() {
+        _openRequest.value = null
+    }
+
+    /** Off, 30, 60, 90 minutes and off again. */
+    fun turnSleepTimer() {
+        val next = when (_sleep.value) {
+            null -> 30
+            30 -> 60
+            60 -> 90
+            else -> null
+        }
+        _sleep.value = next
+        sleepJob?.cancel()
+        if (next == null) return
+        sleepJob = viewModelScope.launch {
+            delay(TimeUnit.MINUTES.toMillis(next - 1L))
+            notify(com.m3u.i18n.R.string.tv_sleep_soon)
+            delay(TimeUnit.MINUTES.toMillis(1))
+            _sleep.value = null
+            stop()
+            _leaveApp.value = true
+        }
+    }
+
+    fun leftApp() {
+        _leaveApp.value = false
     }
 
     /** Waits a moment, so running through the list does not open every channel on the way. */
@@ -754,8 +917,8 @@ class TvLibraryViewModel @Inject constructor(
         loadGuide(title)
         val current = _playback.value
         if (current?.preview == true && current.title.key == title.key) return
-        playJob?.cancel()
-        watchJob?.cancel()
+        // Moving on silences the channel left behind, and only stopping opens the next one.
+        if (current != null) stop() else playJob?.cancel()
         playJob = viewModelScope.launch {
             delay(PREVIEW_DELAY)
             begin(TvPlayback(title, title.best, queue = queue, preview = true), rank = false)
@@ -786,7 +949,7 @@ class TvLibraryViewModel @Inject constructor(
         val current = playback.copy(title = ranked, version = chosen)
         _playback.value = current
         if (current.title.kind == TvKind.LIVE) loadGuide(current.title)
-        if (!current.preview) rememberLater(chosen, current.episode)
+        if (!current.preview) watch(current)
         val id = currentId(chosen)
         val episode = current.episode
         start(
@@ -827,7 +990,7 @@ class TvLibraryViewModel @Inject constructor(
         if (_guide.value?.first == title.key) return
         guideJob?.cancel()
         guideJob = viewModelScope.launch {
-            delay(400)
+            delay(150)
             // The guide is often attached to just one of the copies of a channel.
             val entries = title.versions.take(3).firstNotNullOfOrNull { item ->
                 discoverRepository.guide(item.playlistUrl, item.streamId).ifEmpty { null }
@@ -863,6 +1026,29 @@ class TvLibraryViewModel @Inject constructor(
 
     fun playVersion(version: TvItem) {
         val current = _playback.value ?: return
+        val episode = current.episode
+        if (episode != null) {
+            val startAt = positionToKeep(current)
+            playJob?.cancel()
+            playJob = viewModelScope.launch {
+                if (!useCopy(current.title, version)) return@launch
+                val episodes = details.value[current.title.key]?.episodes.orEmpty()
+                val same = episodes.firstOrNull {
+                    it.season == episode.season && it.number == episode.number
+                }
+                if (same == null) {
+                    notify(com.m3u.i18n.R.string.tv_copy_missing)
+                    useCopy(current.title, current.version)
+                    return@launch
+                }
+                launchPlayback(
+                    playback = current.copy(version = version, episodes = episodes, episode = same),
+                    rank = false,
+                    startAt = startAt,
+                )
+            }
+            return
+        }
         launchPlayback(
             playback = current.copy(version = version),
             rank = false,
@@ -907,6 +1093,7 @@ class TvLibraryViewModel @Inject constructor(
     fun stop() {
         playJob?.cancel()
         watchJob?.cancel()
+        if (_playback.value?.title?.kind?.let { it != TvKind.LIVE } == true) showResume()
         _playback.value = null
         playerManager.release()
     }
@@ -923,18 +1110,86 @@ class TvLibraryViewModel @Inject constructor(
 
     // region recently watched
     // Kept outside the database because refreshing a list replaces its channels.
-    /** Something opened by mistake is closed soon, and must not end up under what was watched. */
-    private fun rememberLater(item: TvItem, episode: ContentEpisode?) {
+    /**
+     * Follows what is playing. Something opened by mistake is closed soon, so it only joins the
+     * row after two minutes; from then on the exact point is kept.
+     */
+    private fun watch(playback: TvPlayback) {
         watchJob?.cancel()
-        if (item.adult) return
+        val item = playback.version
+        val episode = playback.episode
+        if (item.adult || playback.title.kind == TvKind.LIVE) return
+        val reference = referenceOf(item)
         watchJob = viewModelScope.launch {
             var seconds = 0
-            while (seconds < SECONDS_TO_REMEMBER) {
+            var kept = reference in recentReferences() &&
+                resumeAt(item)?.let { it.episodeId == episode?.id } == true
+            var finished = false
+            while (true) {
                 delay(1_000)
-                if (playerManager.isPlaying.value) seconds++
+                if (!playerManager.isPlaying.value) continue
+                seconds++
+                if (!kept && seconds < SECONDS_TO_REMEMBER) continue
+                if (kept && seconds % SECONDS_BETWEEN_MARKS != 0) continue
+                val player = playerManager.player.value ?: continue
+                val position = player.currentPosition
+                val duration = player.duration.coerceAtLeast(0L)
+                if (isFinished(position, duration)) {
+                    if (!finished) finish(playback)
+                    finished = true
+                    kept = true
+                    continue
+                }
+                saveResume(
+                    reference,
+                    TvResume(
+                        position = position,
+                        duration = duration,
+                        season = episode?.season,
+                        number = episode?.number,
+                        episodeId = episode?.id,
+                        episodeTitle = episode?.title,
+                    ),
+                )
+                if (!kept || finished) remember(item, episode)
+                kept = true
+                finished = false
             }
-            remember(item, episode)
         }
+    }
+
+    /** A film leaves the row at its end; a series moves on to the next episode while it has one. */
+    private fun finish(playback: TvPlayback) {
+        val item = playback.version
+        val index = playback.episodes.indexOfFirst { it.id == playback.episode?.id }
+        val next = playback.episodes.getOrNull(index + 1).takeIf { index >= 0 }
+        if (next == null) {
+            forget(playback.title)
+            return
+        }
+        saveResume(
+            referenceOf(item),
+            TvResume(0L, 0L, next.season, next.number, next.id, next.title),
+        )
+        remember(item, next)
+    }
+
+    private fun saveResume(reference: String, mark: TvResume) {
+        preferences.edit { putString(KEY_RESUME + reference, json.encodeToString(mark)) }
+    }
+
+    private fun resumeAt(item: TvItem): TvResume? =
+        preferences.getString(KEY_RESUME + referenceOf(item), null)
+            ?.let { runCatching { json.decodeFromString<TvResume>(it) }.getOrNull() }
+
+    private fun resumeOf(titles: List<TvTitle>): Map<String, TvResume> = titles
+        .mapNotNull { title ->
+            title.versions.firstNotNullOfOrNull(::resumeAt)?.let { title.key to it }
+        }
+        .toMap()
+
+    private fun showResume() {
+        _state.update { it.copy(resume = resumeOf(it.recent)) }
     }
 
     fun forget(title: TvTitle) {
@@ -942,7 +1197,7 @@ class TvLibraryViewModel @Inject constructor(
         val left = recentReferences().filterNot { it in references }
         preferences.edit {
             putString(KEY_RECENT, left.joinToString("\n"))
-            references.forEach { remove(KEY_EPISODE + it) }
+            references.forEach { remove(KEY_EPISODE + it).remove(KEY_RESUME + it) }
         }
         _state.update { state -> state.copy(recent = state.recent.filterNot { it.key == title.key }) }
         viewModelScope.launch { saveSnapshot() }
@@ -968,8 +1223,9 @@ class TvLibraryViewModel @Inject constructor(
         val references = recentReferences()
         if (references.isEmpty()) return emptyList()
         val wanted = references.toHashSet()
+        // Channels have their own places; this row is for what has an end.
         val live = HashMap<String, TvTitle>()
-        (state.live + state.movies).forEach { title ->
+        state.movies.forEach { title ->
             title.versions.forEach { item ->
                 val reference = "${item.playlistUrl}#${item.relationId ?: item.rawTitle}"
                 if (reference in wanted) live.putIfAbsent(reference, title)
@@ -1085,7 +1341,67 @@ class TvLibraryViewModel @Inject constructor(
         }
     }
 
+    // region app update
+    fun checkApp(asked: Boolean) {
+        if (updateJob?.isActive == true) return
+        updateJob = viewModelScope.launch {
+            val release = discoverRepository.latestApp(APP_BASE + "tv.json")
+            when {
+                release != null && release.code > BuildConfig.VERSION_CODE ->
+                    _state.update { it.copy(update = TvAppUpdate(release)) }
+                asked && release == null -> notify(com.m3u.i18n.R.string.tv_update_unknown)
+                asked -> notify(com.m3u.i18n.R.string.tv_update_none)
+            }
+        }
+    }
+
+    fun postponeUpdate() {
+        updateJob?.cancel()
+        _state.update { it.copy(update = null) }
+    }
+
+    /** Downloads the new version and hands it to Android, which asks the person to confirm. */
+    fun installUpdate() {
+        val update = state.value.update ?: return
+        if (updateJob?.isActive == true) return
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            _state.update { it.copy(update = update.copy(needsPermission = true, failed = false)) }
+            val permission = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(permission) }
+            return
+        }
+        updateJob = viewModelScope.launch {
+            fun show(change: TvAppUpdate) = _state.update { it.copy(update = change) }
+            show(TvAppUpdate(update.release, percent = 0))
+            val file = File(context.cacheDir, "update/tv.apk")
+            val complete = discoverRepository.download(
+                url = APP_BASE + "tv.apk",
+                target = file,
+                sha256 = update.release.sha256,
+                onProgress = { show(TvAppUpdate(update.release, percent = it)) },
+            )
+            val opened = complete && runCatching {
+                val address = androidx.core.content.FileProvider.getUriForFile(
+                    context, "${context.packageName}.files", file,
+                )
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(address, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                )
+            }.isSuccess
+            show(TvAppUpdate(update.release, failed = !opened))
+        }
+    }
+    // endregion
+
     private companion object {
+        const val APP_BASE = "https://github.com/deymissonrodrigues/M3UAndroid/releases/download/tv/"
+        const val KEY_RESUME = "resume:"
+        const val KEY_SERIES_COPY = "series-copy:"
         const val KEY_WEATHER_FIXED = "weather-fixed"
         const val KEY_LAST_REFRESH = "last-refresh"
         const val KEY_RECENT = "recent"
@@ -1107,10 +1423,11 @@ class TvLibraryViewModel @Inject constructor(
         const val KEY_OPENING = "opening"
         const val SLIDES_EACH = 5
         const val SECONDS_TO_REMEMBER = 120
+        const val SECONDS_BETWEEN_MARKS = 5
         const val KEY_TOTAL = "last-total"
         const val KEY_FINGERPRINT = "fingerprint:"
         const val KEY_UPDATE_ON_OPEN = "update-on-open"
-        const val PREVIEW_DELAY = 900L
+        const val PREVIEW_DELAY = 1_200L
         const val RANK_PATIENCE = 3_000L
         const val DOWNLOAD_SHARE = 55
         const val SAVE_SHARE = 45

@@ -103,6 +103,9 @@ data class WeatherReport(
     val days: List<WeatherDay>,
 )
 
+/** A version of this app published for download. */
+data class AppRelease(val code: Int, val name: String, val notes: String?, val sha256: String?)
+
 enum class AccountCheck { OK, REJECTED, UNREACHABLE }
 
 /** Read-only lookups that enrich the TV home: new arrivals, details, trends and weather. */
@@ -428,6 +431,59 @@ class DiscoverRepository @Inject constructor(
                 "sort_by" to "popularity.desc",
             ),
         ).trendingEntries(series = false)
+    }
+
+    suspend fun latestApp(url: String): AppRelease? = withContext(Dispatchers.IO) {
+        val root = getObject(publicClient, url) ?: return@withContext null
+        AppRelease(
+            code = root.text("code")?.toIntOrNull() ?: return@withContext null,
+            name = root.text("name") ?: return@withContext null,
+            notes = root.text("notes"),
+            sha256 = root.text("sha256"),
+        )
+    }
+
+    /** Saves a file and tells how much arrived. False when it did not arrive whole. */
+    suspend fun download(
+        url: String,
+        target: File,
+        sha256: String?,
+        onProgress: (Int) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            target.parentFile?.mkdirs()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            publicClient.newCall(request(url)).execute().use { response ->
+                val body = response.body
+                if (!response.isSuccessful || body == null) return@withContext false
+                val total = body.contentLength()
+                var done = 0L
+                var shown = -1
+                target.outputStream().use { output ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            done += read
+                            val percent = if (total > 0) (done * 100 / total).toInt() else 0
+                            if (percent != shown) {
+                                shown = percent
+                                onProgress(percent)
+                            }
+                        }
+                    }
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            sha256 != null && actual.equals(sha256, ignoreCase = true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun JsonObject?.trendingEntries(series: Boolean?): List<TrendingEntry> =

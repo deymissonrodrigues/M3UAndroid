@@ -247,4 +247,25 @@
     <string name="tv_version_playing">Tocando agora</string>
     <string name="tv_version_unknown">Qualidade não informada</string>
     <string name="tv_player_skip_intro">Pular abertura</string>
+    <string name="tv_copy_empty">Esta cópia não tem episódios agora.</string>
+    <string name="tv_copy_missing">Esta cópia não tem este episódio.</string>
+    <string name="tv_copy_current">Em uso</string>
+    <string name="tv_sleep_soon">O app vai fechar em 1 minuto.</string>
+    <string name="tv_player_sleep_off">Dormir: desligado</string>
+    <string name="tv_player_sleep">Dormir em %1$d min</string>
+    <string name="tv_player_last_channel">Último canal</string>
+    <string name="tv_resume_left">Parou em %1$s · faltam %2$s</string>
+    <string name="tv_resume_stopped">Parou em %1$s</string>
+    <string name="tv_resume_next">Próximo episódio</string>
+    <string name="tv_resume_episode">T%1$d E%2$d</string>
+    <string name="tv_settings_app">Procurar versão nova do app (atual: %1$s)</string>
+    <string name="tv_update_title">Versão %1$s disponível</string>
+    <string name="tv_update_keeps">Instala por cima. Sua lista e seus favoritos continuam.</string>
+    <string name="tv_update_install">Atualizar agora</string>
+    <string name="tv_update_later">Depois</string>
+    <string name="tv_update_downloading">Baixando %1$d%%</string>
+    <string name="tv_update_failed">Não foi possível baixar. Tente de novo.</string>
+    <string name="tv_update_permission">Permita que TV de Deymisson instale apps. Depois volte aqui e aperte Atualizar agora de novo.</string>
+    <string name="tv_update_none">Você já tem a versão mais nova.</string>
+    <string name="tv_update_unknown">Não foi possível procurar agora.</string>
 </resources>

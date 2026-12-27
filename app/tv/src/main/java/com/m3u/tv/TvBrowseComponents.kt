@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Refresh
@@ -551,6 +552,7 @@ fun TvTitleRow(
     onClick: (TvTitle) -> Unit,
     onLongClick: (TvTitle) -> Unit,
     ranked: Boolean = false,
+    progress: Map<String, TvResume> = emptyMap(),
 ) {
     Column {
         TvRowTitle(heading, Modifier.padding(start = 48.dp))
@@ -572,6 +574,7 @@ fun TvTitleRow(
                     onFocus = { onFocus(focusKey, title) },
                     onClick = { onClick(title) },
                     onLongClick = { onLongClick(title) },
+                    progress = progress[title.key]?.fraction,
                     modifier = if (title.kind == TvKind.LIVE) {
                         Modifier.width(150.dp).height(84.dp)
                     } else {
@@ -609,6 +612,7 @@ fun TvTitleCard(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     onFocus: () -> Unit = {},
+    progress: Float? = null,
 ) {
     val live = title.kind == TvKind.LIVE
     var focused by remember { mutableStateOf(false) }
@@ -696,6 +700,15 @@ fun TvTitleCard(
                     }
                 }
                 if (title.best.quality == TvQuality.UHD) TvBadge("4K")
+            }
+            if (progress != null) {
+                TvBar(
+                    percent = (progress * 100).toInt(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                    height = 4.dp,
+                )
             }
         }
     }
@@ -810,5 +823,103 @@ fun TvPanel(
             )
             content()
         }
+    }
+}
+
+/** One copy of a title, with its own cover, since that is how people tell the copies apart. */
+@Composable
+fun TvCopyRow(
+    cover: String?,
+    text: String,
+    source: String,
+    playing: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    TvPlainFocus(
+        onClick = onClick,
+        label = "$text. $source",
+        selected = playing,
+        focusRequester = focusRequester,
+        onFocusChange = { focused = it },
+        shape = RoundedCornerShape(12.dp),
+        background = when {
+            focused -> TvColors.Focus
+            playing -> TvColors.SurfaceRaised
+            else -> TvColors.Surface.copy(alpha = 0.72f)
+        },
+        modifier = modifier,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(8.dp),
+        ) {
+            AsyncImage(
+                model = cover,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(width = 48.dp, height = 70.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(TvColors.SurfaceRaised),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = text,
+                    color = if (focused) TvColors.OnFocus else TvColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = source,
+                    color = if (focused) TvColors.OnFocus else TvColors.TextSecondary,
+                    fontSize = 13.sp,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TvUpdatePanel(update: TvAppUpdate, onInstall: () -> Unit, onLater: () -> Unit) {
+    TvPanel(title = stringResource(string.tv_update_title, update.release.name), onDismiss = onLater) {
+        val requester = remember { FocusRequester() }
+        RequestInitialFocus(true, requester)
+        val message = when {
+            update.percent != null -> stringResource(string.tv_update_downloading, update.percent)
+            update.failed -> stringResource(string.tv_update_failed)
+            update.needsPermission -> stringResource(string.tv_update_permission)
+            else -> update.release.notes ?: stringResource(string.tv_update_keeps)
+        }
+        Text(
+            text = message,
+            color = TvColors.TextSecondary,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+            fontFamily = TvFonts.Body,
+            maxLines = 6,
+            overflow = TextOverflow.Ellipsis,
+        )
+        update.percent?.let { TvBar(it) }
+        TvActionButton(
+            text = stringResource(string.tv_update_install),
+            icon = Icons.Rounded.Refresh,
+            focusRequester = requester,
+            onClick = onInstall,
+        )
+        TvActionButton(
+            text = stringResource(string.tv_update_later),
+            icon = Icons.Rounded.Close,
+            onClick = onLater,
+        )
     }
 }
