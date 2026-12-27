@@ -250,3 +250,33 @@ internal fun episodeName(raw: String, series: String): String {
     }
     return name.takeUnless { EPISODE_ONLY.matches(it.searchKey()) }.orEmpty()
 }
+
+enum class TvSlideKind { ARRIVED, CINEMA, SOON }
+
+/** One film of the big highlight at the top of the home, on the list or still in cinemas. */
+@Immutable
+@Serializable
+data class TvSlide(
+    val kind: TvSlideKind,
+    val name: String,
+    val plot: String? = null,
+    val rating: String? = null,
+    val year: String? = null,
+    val backdrop: String? = null,
+    val poster: String? = null,
+    val date: String? = null,
+    /** The same film on the list, when it is there. */
+    val title: TvTitle? = null,
+) {
+    val key: String get() = title?.key ?: "$kind:$name"
+}
+
+/** One of each kind in turn, never the same film twice. */
+internal fun mixSlides(vararg groups: List<TvSlide>): List<TvSlide> =
+    (0 until (groups.maxOfOrNull { it.size } ?: 0))
+        .flatMap { index -> groups.mapNotNull { it.getOrNull(index) } }
+        .distinctBy { it.name.searchKey() }
+        .distinctBy { it.key }
+
+/** Episode pictures come small for the list; behind the text they need their full size. */
+internal fun fullSizeStill(url: String): String = url.replace("/t/p/w300/", "/t/p/original/")

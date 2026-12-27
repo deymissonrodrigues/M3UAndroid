@@ -127,4 +127,16 @@ class TvCatalogTest {
         )
         assertEquals(3, titles.first().versions.size)
     }
+
+    @Test
+    fun `the highlight takes turns between kinds and never repeats a film`() {
+        fun slide(kind: TvSlideKind, name: String) = TvSlide(kind, name)
+        val mixed = mixSlides(
+            listOf(slide(TvSlideKind.ARRIVED, "Alfa"), slide(TvSlideKind.ARRIVED, "Beta")),
+            listOf(slide(TvSlideKind.CINEMA, "Gama"), slide(TvSlideKind.CINEMA, "ALFA")),
+            listOf(slide(TvSlideKind.SOON, "Delta")),
+        )
+        assertEquals(listOf("Alfa", "Gama", "Delta", "Beta"), mixed.map { it.name })
+        assertEquals(emptyList(), mixSlides())
+    }
 }

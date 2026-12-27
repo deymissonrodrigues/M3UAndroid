@@ -13,6 +13,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -36,6 +41,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.rounded.Thunderstorm
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbCloudy
@@ -117,6 +125,8 @@ fun TvTopBar(
     weather: WeatherReport?,
     focusRequester: FocusRequester,
     onSelect: (TvDestination) -> Unit,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -142,8 +152,44 @@ fun TvTopBar(
                     onClick = { onSelect(destination) },
                 )
             }
+            TvRefreshButton(refreshing, onRefresh)
         }
         TvClock(weather)
+    }
+}
+
+/** Round button beside the settings. It turns while the list is being updated. */
+@Composable
+private fun TvRefreshButton(refreshing: Boolean, onRefresh: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val angle = if (refreshing) {
+        rememberInfiniteTransition(label = "tv-refresh").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(1_100, easing = LinearEasing)),
+            label = "tv-refresh-angle",
+        ).value
+    } else {
+        0f
+    }
+    TvPlainFocus(
+        onClick = onRefresh,
+        onFocusChange = { focused = it },
+        label = stringResource(
+            if (refreshing) string.tv_settings_refreshing else string.tv_settings_refresh
+        ),
+        shape = RoundedCornerShape(20.dp),
+        background = if (focused) TvColors.Focus else Color.Transparent,
+        modifier = Modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                Icons.Rounded.Refresh,
+                null,
+                tint = if (focused) TvColors.OnFocus else TvColors.TextSecondary,
+                modifier = Modifier.size(20.dp).rotate(angle),
+            )
+        }
     }
 }
 
@@ -330,7 +376,7 @@ fun TvImmersiveBackdrop(art: TvBackdropArt?, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize().background(TvColors.Background)) {
         Crossfade(
             targetState = art,
-            animationSpec = tween(450),
+            animationSpec = tween(900),
             label = "tv-backdrop",
             modifier = Modifier.fillMaxSize()
         ) { shown ->
@@ -510,7 +556,7 @@ fun TvTitleRow(
         TvRowTitle(heading, Modifier.padding(start = 48.dp))
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp),
             modifier = Modifier
                 .focusRestorer()
                 .focusGroup()
@@ -566,7 +612,12 @@ fun TvTitleCard(
 ) {
     val live = title.kind == TvKind.LIVE
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.07f else 1f, label = "tv-card-scale")
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.13f else 1f,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "tv-card-scale",
+    )
+    val glow by animateDpAsState(if (focused) 22.dp else 0.dp, tween(200), label = "tv-card-glow")
     val shape = RoundedCornerShape(12.dp)
     TvFocusTarget(
         onClick = onClick,
@@ -580,6 +631,7 @@ fun TvTitleCard(
         modifier = modifier
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
+            .shadow(glow, shape, ambientColor = TvColors.Focus, spotColor = TvColors.Focus)
             .clip(shape)
             .border(
                 width = if (focused) 3.dp else 1.dp,
@@ -726,3 +778,37 @@ private const val LONG_PRESS_REPEATS = 6
 
 private fun KeyEvent.isConfirm(): Boolean =
     key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
+
+/** A small panel over the screen. Back closes it. */
+@Composable
+fun TvPanel(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .width(560.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(TvColors.BackgroundSoft)
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
+                .padding(28.dp)
+        ) {
+            Text(
+                text = title,
+                color = TvColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = TvFonts.Body,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            content()
+        }
+    }
+}

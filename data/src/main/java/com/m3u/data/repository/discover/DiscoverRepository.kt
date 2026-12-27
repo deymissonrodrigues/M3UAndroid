@@ -83,6 +83,9 @@ data class TrendingEntry(
     val rating: String?,
     val backdrop: String?,
     val series: Boolean,
+    val poster: String? = null,
+    /** Release day as yyyy-MM-dd. */
+    val date: String? = null,
 )
 
 data class WeatherDay(
@@ -406,6 +409,27 @@ class DiscoverRepository @Inject constructor(
         }
     }
 
+    /** Films whose cinema release in Brazil falls between two days, the most popular first. */
+    suspend fun cinema(
+        apiKey: String,
+        language: String,
+        from: String,
+        to: String,
+    ): List<TrendingEntry> = withContext(Dispatchers.IO) {
+        tmdb(
+            apiKey = apiKey,
+            language = language,
+            path = "discover/movie",
+            parameters = listOf(
+                "region" to "BR",
+                "with_release_type" to "2|3",
+                "release_date.gte" to from,
+                "release_date.lte" to to,
+                "sort_by" to "popularity.desc",
+            ),
+        ).trendingEntries(series = false)
+    }
+
     private fun JsonObject?.trendingEntries(series: Boolean?): List<TrendingEntry> =
         (this?.get("results") as? JsonArray).orEmpty().mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
@@ -417,6 +441,8 @@ class DiscoverRepository @Inject constructor(
                 rating = item.rating(),
                 backdrop = item.text("backdrop_path")?.let { TMDB_IMAGE + it },
                 series = series ?: (item.text("title") == null),
+                poster = item.text("poster_path")?.let { TMDB_POSTER + it },
+                date = item.text("release_date"),
             )
         }
 
@@ -509,6 +535,7 @@ class DiscoverRepository @Inject constructor(
         const val FALLBACK_CITY = "Senador Canedo"
         private val FALLBACK_PLACE = Place(FALLBACK_CITY, -16.7084, -49.0914)
         private const val TMDB_IMAGE = "https://image.tmdb.org/t/p/original"
+        private const val TMDB_POSTER = "https://image.tmdb.org/t/p/w500"
         private const val TMDB_STILL = "https://image.tmdb.org/t/p/w300"
         private const val LATEST_LIMIT = 160
     }

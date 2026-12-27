@@ -236,4 +236,15 @@
     <string name="tv_row_chart_movies">Top 10 filmes · %1$s</string>
     <string name="tv_minutes">%1$d min</string>
     <string name="tv_player_timeline">Barra do vídeo: use as setas para os lados</string>
+    <string name="tv_home_hint_recent">OK para continuar · segure OK para remover ou favoritar</string>
+    <string name="tv_recent_remove">Remover de Continuar assistindo</string>
+    <string name="tv_slide_arrived">Acabou de chegar</string>
+    <string name="tv_slide_cinema">Em cartaz nos cinemas</string>
+    <string name="tv_slide_soon">Em breve nos cinemas</string>
+    <string name="tv_slide_soon_date">Em breve · estreia %1$s</string>
+    <string name="tv_slide_more">Saber mais</string>
+    <string name="tv_slide_missing">Ainda não está na sua lista.</string>
+    <string name="tv_version_playing">Tocando agora</string>
+    <string name="tv_version_unknown">Qualidade não informada</string>
+    <string name="tv_player_skip_intro">Pular abertura</string>
 </resources>

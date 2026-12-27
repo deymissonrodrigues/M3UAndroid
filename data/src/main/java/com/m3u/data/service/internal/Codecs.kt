@@ -9,10 +9,16 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 
 object Codecs {
-    fun createRenderersFactory(context: Context): RenderersFactory {
+    fun createRenderersFactory(context: Context, preferOwn: Boolean = false): RenderersFactory {
         return NextRenderersFactory(context).apply {
             setEnableDecoderFallback(true)
-            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            setExtensionRendererMode(
+                if (preferOwn) {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                } else {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                }
+            )
         }
     }
 

@@ -236,4 +236,15 @@
     <string name="tv_row_chart_movies">Top 10 movies on %1$s</string>
     <string name="tv_minutes">%1$d min</string>
     <string name="tv_player_timeline">Video bar: use the left and right arrows</string>
+    <string name="tv_home_hint_recent">OK to continue · hold OK to remove or favorite</string>
+    <string name="tv_recent_remove">Remove from Continue watching</string>
+    <string name="tv_slide_arrived">Just arrived</string>
+    <string name="tv_slide_cinema">In cinemas now</string>
+    <string name="tv_slide_soon">Coming soon</string>
+    <string name="tv_slide_soon_date">Coming soon · opens %1$s</string>
+    <string name="tv_slide_more">More</string>
+    <string name="tv_slide_missing">Not on your list yet.</string>
+    <string name="tv_version_playing">Playing now</string>
+    <string name="tv_version_unknown">Unknown quality</string>
+    <string name="tv_player_skip_intro">Skip intro</string>
 </resources>

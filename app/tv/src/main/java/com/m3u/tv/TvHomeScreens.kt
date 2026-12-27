@@ -1,6 +1,18 @@
 package com.m3u.tv
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalContext
+import coil.imageLoader
+import coil.request.ImageRequest
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -100,7 +113,10 @@ fun TvHomeScreen(
     onNeedDetails: suspend (TvTitle) -> Unit,
     onPlay: (TvTitle, List<TvTitle>) -> Unit,
     onFavorite: (TvTitle) -> Unit,
+    onDeep: (Boolean) -> Unit,
+    onForget: (TvTitle) -> Unit,
 ) {
+    val context = LocalContext.current
     val favorites = remember(state.live, state.movies, state.series, state.favoriteIds) {
         state.favorites
     }
@@ -116,7 +132,7 @@ fun TvHomeScreen(
     }
     val rows = (listOf(
         Triple("latest-movies", stringResource(string.tv_row_latest_movies), state.latestMovies),
-        Triple("recent", stringResource(string.tv_row_recent), state.recent),
+        Triple(RECENT, stringResource(string.tv_row_recent), state.recent),
         Triple("latest-series", stringResource(string.tv_row_latest_series), state.latestSeries),
     ) + charts + listOf(
         Triple("trending", stringResource(string.tv_row_trending), state.trending),
@@ -137,46 +153,164 @@ fun TvHomeScreen(
         return
     }
 
+    val slides = state.slides
     val first = rows.first().let { it.first to it.third.first() }
+    // Null while the highlight is what the top of the screen shows.
     var focusedTitle by remember { mutableStateOf<TvTitle?>(null) }
-    val shown = focusedTitle ?: first.second
-    val restoreKey = remember {
-        val saved = memory.get(HOME)
-        val stillThere = rows.any { row -> row.third.any { "${row.first}|${it.key}" == saved } }
-        if (stillThere) saved else "${first.first}|${first.second.key}"
+    var slideKey by remember { mutableStateOf(memory.get(SLIDE)) }
+    val slideIndex = slides.indexOfFirst { it.key == slideKey }
+        .takeIf { it >= 0 }
+        ?: if (slides.isEmpty()) 0 else state.opening.mod(slides.size)
+    val slide = slides.getOrNull(slideIndex)
+    fun turn(step: Int) {
+        if (slides.isEmpty()) return
+        val next = slides[(slideIndex + step).mod(slides.size)].key
+        slideKey = next
+        memory.save(SLIDE, next)
+    }
+    val onSlide = slide != null && focusedTitle == null
+    val shown = focusedTitle ?: if (slide != null) slide.title else first.second
+
+    var depth by remember { mutableStateOf(0) }
+    var menu by remember { mutableStateOf<TvTitle?>(null) }
+    var about by remember { mutableStateOf<TvSlide?>(null) }
+    var refocus by remember { mutableStateOf(0) }
+    val saved = remember { memory.get(HOME) }
+    val stillThere = remember {
+        rows.any { row -> row.third.any { "${row.first}|${it.key}" == saved } }
+    }
+    var restoreKey by remember {
+        mutableStateOf(if (stillThere) saved else "${first.first}|${first.second.key}")
     }
     val restoreRequester = remember { FocusRequester() }
-    RequestInitialFocus(takeFocus, restoreRequester, tabs)
+    val slideRequester = remember { FocusRequester() }
+    val startsOnSlide = remember { slide != null && !stillThere }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    RequestInitialFocus(
+        ready = takeFocus,
+        target = if (startsOnSlide) slideRequester else restoreRequester,
+        fallback = tabs,
+    )
+    LaunchedEffect(refocus) {
+        if (refocus == 0) return@LaunchedEffect
+        repeat(12) {
+            withFrameNanos { }
+            if (runCatching { restoreRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    fun moveTo(index: Int) {
+        depth = index
+        onDeep(index > 0)
+    }
+    // From far down, Back climbs to the top at once instead of leaving the app.
+    BackHandler(enabled = depth > 0) {
+        moveTo(0)
+        scope.launch {
+            listState.scrollToItem(0)
+            withFrameNanos { }
+            runCatching { (if (slide != null) slideRequester else tabs).requestFocus() }
+        }
+    }
 
-    val information = details[shown.key]
-    LaunchedEffect(shown.key) {
+    val information = shown?.let { details[it.key] }
+    LaunchedEffect(shown?.key) {
+        val wanted = shown ?: return@LaunchedEffect
         delay(350)
-        onNeedDetails(shown)
+        onNeedDetails(wanted)
     }
-    LaunchedEffect(shown.key, information?.backdrop) {
-        onBackdrop(TvBackdropArt(information?.backdrop, shown.cover))
+    val art = if (onSlide && slide != null) {
+        TvBackdropArt(slide.backdrop ?: information?.backdrop, slide.poster)
+    } else {
+        TvBackdropArt(information?.backdrop, shown?.cover)
+    }
+    LaunchedEffect(art) { onBackdrop(art) }
+    LaunchedEffect(slideIndex, onSlide, about == null) {
+        if (!onSlide || about != null || slides.size < 2) return@LaunchedEffect
+        // The next picture is fetched ahead, so it is there when its turn comes.
+        slides[(slideIndex + 1).mod(slides.size)].backdrop?.let { next ->
+            context.imageLoader.enqueue(ImageRequest.Builder(context).data(next).build())
+        }
+        delay(SLIDE_TIME)
+        turn(1)
     }
 
+    val topHeight by animateDpAsState(if (onSlide) 272.dp else 206.dp, tween(260), label = "tv-top")
     Column(Modifier.fillMaxSize()) {
-        TvTitleSummary(
-            title = shown,
-            details = information,
-            hint = stringResource(
-                if (shown.kind == TvKind.SERIES) string.tv_home_hint_series else string.tv_home_hint
-            ),
-            modifier = Modifier
+        Box(
+            Modifier
                 .fillMaxWidth()
-                .height(206.dp)
-                .padding(start = 48.dp, top = 8.dp),
-        )
+                .height(topHeight)
+        ) {
+            var slideFocused by remember { mutableStateOf(false) }
+            if (onSlide && slide != null) {
+                Crossfade(slide, animationSpec = tween(500), label = "tv-slide") { current ->
+                    TvSlideSummary(
+                        slide = current,
+                        details = current.title?.let { details[it.key] },
+                        focused = slideFocused,
+                        position = slides.indexOfFirst { it.key == current.key },
+                        count = slides.size,
+                        modifier = Modifier.padding(start = 48.dp, top = 4.dp),
+                    )
+                }
+            } else if (shown != null) {
+                TvTitleSummary(
+                    title = shown,
+                    details = information,
+                    hint = stringResource(
+                        when {
+                            restingOnRecent(memory) -> string.tv_home_hint_recent
+                            shown.kind == TvKind.SERIES -> string.tv_home_hint_series
+                            else -> string.tv_home_hint
+                        }
+                    ),
+                    modifier = Modifier.padding(start = 48.dp, top = 8.dp),
+                )
+            }
+            if (slide != null) {
+                // Kept to the left, so going down lands on the first card and not on a middle one.
+                TvFocusTarget(
+                    onClick = {
+                        val title = slide.title
+                        if (title != null) onPlay(title, emptyList()) else about = slide
+                    },
+                    onLongClick = slide.title?.let { title -> { onFavorite(title) } },
+                    label = slide.name,
+                    focusRequester = slideRequester,
+                    onFocusChange = {
+                        slideFocused = it
+                        if (it) {
+                            focusedTitle = null
+                            moveTo(0)
+                            memory.save(HOME, SLIDE)
+                        }
+                    },
+                    modifier = Modifier
+                        .padding(start = 48.dp)
+                        .width(150.dp)
+                        .fillMaxHeight()
+                        .onPreviewKeyEvent { event ->
+                            val step = when (event.key) {
+                                Key.DirectionLeft -> -1
+                                Key.DirectionRight -> 1
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            if (event.type == KeyEventType.KeyDown) turn(step)
+                            true
+                        },
+                ) {}
+            }
+        }
         LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             contentPadding = PaddingValues(bottom = 24.dp),
             modifier = Modifier
                 .weight(1f)
                 .focusGroup()
         ) {
-            items(rows, key = { it.first }) { (id, heading, titles) ->
+            itemsIndexed(rows, key = { _, row -> row.first }) { index, (id, heading, titles) ->
                 TvTitleRow(
                     id = id,
                     heading = heading,
@@ -188,15 +322,182 @@ fun TvHomeScreen(
                     onFocus = { key, title ->
                         focusedTitle = title
                         memory.save(HOME, key)
+                        moveTo(index)
                     },
                     onClick = { title -> onPlay(title, titles.filter { it.kind == TvKind.LIVE }) },
-                    onLongClick = onFavorite,
+                    onLongClick = { title -> if (id == RECENT) menu = title else onFavorite(title) },
                 )
+            }
+        }
+    }
+
+    menu?.let { title ->
+        TvPanel(title = title.name, onDismiss = { menu = null }) {
+            val requester = remember { FocusRequester() }
+            RequestInitialFocus(true, requester)
+            val favorite = title.versions.any { it.id in state.favoriteIds }
+            TvActionButton(
+                text = stringResource(string.tv_recent_remove),
+                icon = Icons.Rounded.Delete,
+                focusRequester = requester,
+                onClick = {
+                    val place = state.recent.indexOfFirst { it.key == title.key }
+                    val neighbour = state.recent.getOrNull(place + 1) ?: state.recent.getOrNull(place - 1)
+                    restoreKey = neighbour?.let { "$RECENT|${it.key}" }
+                        ?: "${first.first}|${first.second.key}"
+                    menu = null
+                    onForget(title)
+                    refocus++
+                },
+            )
+            TvActionButton(
+                text = stringResource(
+                    if (favorite) string.tv_favorite_remove else string.tv_favorite_add
+                ),
+                icon = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                onClick = {
+                    menu = null
+                    onFavorite(title)
+                },
+            )
+        }
+    }
+    about?.let { film ->
+        TvPanel(title = film.name, onDismiss = { about = null }) {
+            val requester = remember { FocusRequester() }
+            RequestInitialFocus(true, requester)
+            TvMeta(slideLabel(film), TvColors.Focus)
+            film.plot?.let {
+                Text(
+                    text = it,
+                    color = TvColors.TextPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 9,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TvMeta(stringResource(string.tv_slide_missing), TvColors.TextSecondary)
+            TvActionButton(
+                text = stringResource(string.tv_player_close),
+                icon = Icons.Rounded.Close,
+                focusRequester = requester,
+                onClick = { about = null },
+            )
+        }
+    }
+}
+
+private fun restingOnRecent(memory: TvFocusMemory): Boolean =
+    memory.get(HOME)?.startsWith("$RECENT|") == true
+
+/** "Em breve · estreia 14/01/2027" */
+@Composable
+private fun slideLabel(slide: TvSlide): String {
+    val day = slide.date?.split('-')?.takeIf { it.size == 3 }
+        ?.let { (year, month, day) -> "$day/$month/$year" }
+    return when (slide.kind) {
+        TvSlideKind.ARRIVED -> stringResource(string.tv_slide_arrived)
+        TvSlideKind.CINEMA -> stringResource(string.tv_slide_cinema)
+        TvSlideKind.SOON -> if (day != null) {
+            stringResource(string.tv_slide_soon_date, day)
+        } else {
+            stringResource(string.tv_slide_soon)
+        }
+    }
+}
+
+@Composable
+private fun TvSlideSummary(
+    slide: TvSlide,
+    details: ContentDetails?,
+    focused: Boolean,
+    position: Int,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
+        TvMeta(slideLabel(slide), TvColors.Focus)
+        Text(
+            text = slide.name,
+            color = TvColors.TextPrimary,
+            fontSize = 38.sp,
+            lineHeight = 42.sp,
+            letterSpacing = (-0.5).sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = TvFonts.Body,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 560.dp),
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            slide.title?.best?.quality?.label?.let { TvBadge(it) }
+            (slide.rating ?: details?.rating)?.let {
+                TvMeta(stringResource(string.tv_score, it), TvColors.Focus)
+            }
+            listOfNotNull(
+                slide.year ?: details?.year,
+                details?.duration,
+                details?.genre?.split(',', '/')?.take(2)?.joinToString { it.trim() },
+            ).filter { it.isNotBlank() }.forEach { TvMeta(it, TvColors.TextSecondary) }
+        }
+        (slide.plot ?: details?.plot)?.let { plot ->
+            Text(
+                text = plot,
+                color = TvColors.TextPrimary.copy(alpha = 0.9f),
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+                fontFamily = TvFonts.Body,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 520.dp),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 2.dp),
+        ) {
+            val ready = slide.title != null
+            Text(
+                text = stringResource(if (ready) string.tv_watch else string.tv_slide_more),
+                color = if (focused) TvColors.OnFocus else TvColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = TvFonts.Body,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (focused) TvColors.Focus else Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 22.dp, vertical = 9.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                repeat(count) { index ->
+                    val current = index == position
+                    Box(
+                        Modifier
+                            .width(if (current) 20.dp else 7.dp)
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                if (current) TvColors.Focus else Color.White.copy(alpha = 0.34f)
+                            )
+                    )
+                }
             }
         }
     }
 }
 
+private const val SLIDE = "slide"
+private const val RECENT = "recent"
+
+/** About the pace of the big streaming catalogues. */
+private const val SLIDE_TIME = 5_000L
 private const val HOME = "home"
 private const val CHART = "chart-"
 
@@ -963,7 +1264,17 @@ fun TvDetailsScreen(
     onPlayEpisode: (ContentEpisode) -> Unit,
     onFavorite: () -> Unit,
     onSeason: suspend (Int) -> Unit,
+    onStill: (String?) -> Unit,
 ) {
+    var focusedEpisode by remember(title.key) { mutableStateOf<ContentEpisode?>(null) }
+    val still = focusedEpisode?.let { wanted ->
+        details?.episodes?.firstOrNull { it.id == wanted.id }?.image
+    }
+    LaunchedEffect(still) {
+        // Running through the list must not load every picture on the way.
+        delay(250)
+        onStill(still?.let(::fullSizeStill))
+    }
     val series = title.kind == TvKind.SERIES
     val episodes = details?.episodes.orEmpty()
     val resume = episodes.firstOrNull { it.id == lastEpisodeId } ?: episodes.firstOrNull()
@@ -1088,7 +1399,14 @@ fun TvDetailsScreen(
                     episode = episode,
                     illustrated = illustrated,
                     onClick = { onPlayEpisode(episode) },
-                    modifier = Modifier.padding(horizontal = 48.dp),
+                    onFocusChange = { focused ->
+                        if (focused) {
+                            focusedEpisode = episode
+                        } else if (focusedEpisode?.id == episode.id) {
+                            focusedEpisode = null
+                        }
+                    },
+                    modifier = Modifier.padding(start = 48.dp),
                 )
             }
         }
@@ -1100,6 +1418,7 @@ private fun TvEpisodeRow(
     episode: ContentEpisode,
     illustrated: Boolean,
     onClick: () -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1109,10 +1428,13 @@ private fun TvEpisodeRow(
         onClick = onClick,
         label = listOfNotNull(number, episode.title.ifBlank { null }, duration, episode.plot)
             .joinToString(". "),
-        onFocusChange = { focused = it },
+        onFocusChange = {
+            focused = it
+            onFocusChange(it)
+        },
         shape = RoundedCornerShape(12.dp),
-        background = if (focused) TvColors.Focus else TvColors.Surface.copy(alpha = 0.82f),
-        modifier = modifier.fillMaxWidth(),
+        background = if (focused) TvColors.Focus else TvColors.Surface.copy(alpha = 0.42f),
+        modifier = modifier.fillMaxWidth(0.72f),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1317,7 +1639,8 @@ fun TvSettingsScreen(
             focusRequester = requester,
             onClick = onRefresh,
         )
-        state.sync?.let { TvSyncStatus(it, compact = true) }
+        // Once there is a home, the same progress is already under the menu.
+        state.sync?.takeIf { !state.homeReady }?.let { TvSyncStatus(it, compact = true) }
         TvActionButton(
             text = stringResource(
                 if (state.updateOnOpen) string.tv_settings_update_on else string.tv_settings_update_off

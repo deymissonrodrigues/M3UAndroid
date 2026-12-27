@@ -3,6 +3,7 @@ package com.m3u.tv
 import android.content.Intent
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +70,8 @@ fun App(
     val playbackError by libraryViewModel.playbackError.collectAsStateWithLifecycle()
     // Tabs keep the focus when they are what changed the screen; otherwise content takes it.
     var focusContent by remember { mutableStateOf(true) }
+    // Further down the home, the menu makes room for the rows.
+    var homeDeep by remember { mutableStateOf(false) }
     var loginStarted by remember { mutableStateOf(false) }
     val memory = remember { TvFocusMemory() }
     val tabs = remember { FocusRequester() }
@@ -147,7 +150,11 @@ fun App(
             playing != null && !playing.preview -> TvPlayerScreen(
                 error = playbackError,
                 guide = guide?.takeIf { it.first == playing.title.key }?.second,
-                art = TvBackdropArt(details[playing.title.key]?.backdrop, playing.title.cover),
+                art = TvBackdropArt(
+                    artwork = playing.episode?.image?.let(::fullSizeStill)
+                        ?: details[playing.title.key]?.backdrop,
+                    poster = playing.title.cover,
+                ),
                 onRetry = libraryViewModel::retry,
                 onEpisode = { episode ->
                     libraryViewModel.playEpisode(
@@ -162,7 +169,8 @@ fun App(
                 onPlayPause = { viewModel.pauseOrContinue(!isPlaying) },
                 onFavorite = { libraryViewModel.toggleFavorite(playing.title) },
                 onZap = libraryViewModel::zap,
-                onNextVersion = libraryViewModel::nextVersion,
+                listNames = library.listNames,
+                onVersion = libraryViewModel::playVersion,
                 onNextEpisode = libraryViewModel::nextEpisode,
                 onClose = {
                     focusContent = true
@@ -188,7 +196,10 @@ fun App(
                     loaded = true
                     shown = libraryViewModel.rankVersions(title)
                 }
-                TvImmersiveBackdrop(TvBackdropArt(details[title.key]?.backdrop, title.cover))
+                var still by remember(title.key) { mutableStateOf<String?>(null) }
+                TvImmersiveBackdrop(
+                    TvBackdropArt(still ?: details[title.key]?.backdrop, title.cover)
+                )
                 TvDetailsScreen(
                     title = shown,
                     details = details[title.key],
@@ -205,6 +216,7 @@ fun App(
                         )
                     },
                     onFavorite = { libraryViewModel.toggleFavorite(title) },
+                    onStill = { still = it },
                     onSeason = { season -> libraryViewModel.loadSeason(title, season) },
                 )
             }
@@ -212,15 +224,20 @@ fun App(
             else -> {
                 TvImmersiveBackdrop(backdrop.takeIf { destination == TvDestination.Home })
                 Column(Modifier.fillMaxSize()) {
-                    TvTopBar(
-                        selected = destination,
-                        weather = library.weather,
-                        focusRequester = tabs,
-                        onSelect = {
-                            focusContent = false
-                            destination = it
-                        },
-                    )
+                    AnimatedVisibility(destination != TvDestination.Home || !homeDeep) {
+                        TvTopBar(
+                            selected = destination,
+                            weather = library.weather,
+                            focusRequester = tabs,
+                            onSelect = {
+                                focusContent = false
+                                homeDeep = false
+                                destination = it
+                            },
+                            refreshing = library.refreshing,
+                            onRefresh = libraryViewModel::refreshLists,
+                        )
+                    }
                     // Work behind the scenes never blocks the screen, it only reports here.
                     library.sync?.takeIf { library.homeReady }?.let { sync ->
                         TvSyncStatus(
@@ -239,6 +256,8 @@ fun App(
                                 tabs = tabs,
                                 takeFocus = focusContent,
                                 onBackdrop = { backdrop = it },
+                                onDeep = { homeDeep = it },
+                                onForget = libraryViewModel::forget,
                                 onNeedDetails = libraryViewModel::loadDetails,
                                 onPlayOrOpen = playOrOpen,
                                 onOpen = open,
@@ -273,9 +292,8 @@ fun App(
             }
         }
 
-        // The phone pairing code only matters while setting things up, never over a film.
-        val settingUp = playback == null && opened == null &&
-            library.hasPlaylists == true && destination == TvDestination.Settings
+        // The phone pairing code belongs to the extensions screen and nowhere else.
+        val settingUp = playback == null && showExtensions
         remoteControlCode?.takeIf { settingUp }?.let { code ->
             val displayCode = code.toString().padStart(6, '0')
             val spokenCode = displayCode.toCharArray().joinToString(separator = " ")
@@ -310,6 +328,8 @@ private fun BrowseDestination(
     tabs: FocusRequester,
     takeFocus: Boolean,
     onBackdrop: (TvBackdropArt?) -> Unit,
+    onDeep: (Boolean) -> Unit,
+    onForget: (TvTitle) -> Unit,
     onNeedDetails: suspend (TvTitle) -> Unit,
     onPlayOrOpen: (TvTitle, List<TvTitle>) -> Unit,
     onOpen: (TvTitle, List<TvTitle>) -> Unit,
@@ -331,6 +351,8 @@ private fun BrowseDestination(
             tabs = tabs,
             takeFocus = takeFocus,
             onBackdrop = onBackdrop,
+            onDeep = onDeep,
+            onForget = onForget,
             onNeedDetails = onNeedDetails,
             onPlay = onPlayOrOpen,
             onFavorite = onFavorite,

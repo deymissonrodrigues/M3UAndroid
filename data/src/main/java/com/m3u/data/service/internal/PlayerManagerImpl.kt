@@ -612,10 +612,11 @@ class PlayerManagerImpl @Inject constructor(
     private fun createPlayer(
         mediaSourceFactory: MediaSource.Factory,
         tunneling: Boolean,
+        ownDecoder: Boolean,
         listener: Player.Listener,
     ): ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(mediaSourceFactory)
-        .setRenderersFactory(renderersFactory)
+        .setRenderersFactory(if (ownDecoder) ownRenderersFactory else renderersFactory)
         .setTrackSelector(createTrackSelector(tunneling))
         .setHandleAudioBecomingNoisy(true)
         .build()
@@ -644,6 +645,7 @@ class PlayerManagerImpl @Inject constructor(
                     createPlayer(
                         mediaSourceFactory = mediaSourceFactory,
                         tunneling = tunneling,
+                        ownDecoder = ownDecoderGeneration == generation,
                         listener = listener,
                     ).also { createdPlayer ->
                         timber.d("player instance updated")
@@ -692,6 +694,10 @@ class PlayerManagerImpl @Inject constructor(
 
     private val renderersFactory: RenderersFactory by lazy {
         Codecs.createRenderersFactory(context)
+    }
+
+    private val ownRenderersFactory: RenderersFactory by lazy {
+        Codecs.createRenderersFactory(context, preferOwn = true)
     }
 
     private fun createTrackSelector(tunneling: Boolean): TrackSelector {
@@ -834,6 +840,13 @@ class PlayerManagerImpl @Inject constructor(
                     ) {
                         return@runIfCurrent
                     }
+                    if (
+                        exception != null &&
+                        exception.errorCode in DECODER_ERRORS &&
+                        retryWithOwnDecoder(generation)
+                    ) {
+                        return@runIfCurrent
+                    }
                     if (exception != null) {
                         timber.e(exception, PlaybackException.getErrorCodeName(exception.errorCode))
                         closeProviderSessionForGenerationAsync(
@@ -845,6 +858,39 @@ class PlayerManagerImpl @Inject constructor(
                 }
             }
         }
+    }
+
+    private var ownDecoderGeneration = -1L
+
+    /**
+     * Some files are accepted by the TV's decoder, which then gives up on them. The decoder that
+     * comes with the app takes over from the same point, once for each playback.
+     */
+    private fun retryWithOwnDecoder(generation: Long): Boolean {
+        if (ownDecoderGeneration == generation) return false
+        ownDecoderGeneration = generation
+        val failed = playerForGeneration(generation) ?: return false
+        val position = failed.currentPosition.takeUnless { failed.isCurrentMediaItemLive } ?: 0L
+        mainCoroutineScope.launch {
+            val accepted = providerSessionState.runIfCurrent(generation) {
+                synchronized(playerLifecycleLock) {
+                    if (player.value !== failed) return@synchronized
+                    activePlayerListener?.let(failed::removeListener)
+                    failed.release()
+                    activePlayerListener = null
+                    activePlayerGeneration = null
+                    extractor = null
+                    player.value = null
+                    isPlaying.value = false
+                    playbackException.value = null
+                    playbackState.value = Player.STATE_BUFFERING
+                }
+            }
+            if (!accepted) return@launch
+            tryPlay(generation = generation, applyContinueWatching = false)
+            if (position > 0) playerForGeneration(generation)?.seekTo(position)
+        }
+        return true
     }
 
     private var retryGeneration = -1L
@@ -1228,6 +1274,14 @@ fun VideoSize.toRect(): Rect {
 }
 
 private const val MAX_NETWORK_RETRIES = 2
+
+private val DECODER_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+)
 
 private val IO_ERRORS = setOf(
     PlaybackException.ERROR_CODE_IO_UNSPECIFIED,

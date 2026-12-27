@@ -77,6 +77,11 @@ data class TvLibraryState(
     val latestSeries: List<TvTitle> = emptyList(),
     val trending: List<TvTitle> = emptyList(),
     val charts: List<TvChart> = emptyList(),
+    val slides: List<TvSlide> = emptyList(),
+    /** Counts how often the app was opened, so the highlight starts somewhere else each time. */
+    val opening: Int = 0,
+    /** Names of the lists by address, only when there is more than one account. */
+    val listNames: Map<String, String> = emptyMap(),
     val local: List<TvTitle> = emptyList(),
     val recent: List<TvTitle> = emptyList(),
     /** Kept out of every shared list: only their own folders, at the end, show them. */
@@ -117,6 +122,7 @@ private data class TvHomeSnapshot(
     val local: List<TvTitle>,
     val recent: List<TvTitle>,
     val charts: List<TvChart> = emptyList(),
+    val slides: List<TvSlide> = emptyList(),
 )
 
 enum class TvLoginStatus { IDLE, CHECKING, IMPORTING, INCOMPLETE, REJECTED, UNREACHABLE, FAILED }
@@ -153,6 +159,7 @@ class TvLibraryViewModel @Inject constructor(
             weatherFixed = preferences.getBoolean(KEY_WEATHER_FIXED, false),
             tmdbEnabled = !preferences.getString(KEY_TMDB, null).isNullOrBlank(),
             updateOnOpen = preferences.getBoolean(KEY_UPDATE_ON_OPEN, true),
+            opening = preferences.getInt(KEY_OPENING, 0),
         )
     )
     val state: StateFlow<TvLibraryState> = _state.asStateFlow()
@@ -177,6 +184,9 @@ class TvLibraryViewModel @Inject constructor(
     private var guideJob: Job? = null
     private var playlists: List<Playlist> = emptyList()
     private var trendingEntries: List<TrendingEntry> = emptyList()
+    private var cinemaEntries: List<TrendingEntry> = emptyList()
+    private var soonEntries: List<TrendingEntry> = emptyList()
+    private var watchJob: Job? = null
     private var chartEntries: List<Triple<String, Boolean, List<TrendingEntry>>> = emptyList()
     private val latest = java.util.concurrent.ConcurrentHashMap<String, List<LatestEntry>>()
     private val fullyLoaded = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -187,6 +197,7 @@ class TvLibraryViewModel @Inject constructor(
     private var loginJob: Job? = null
 
     init {
+        preferences.edit { putInt(KEY_OPENING, state.value.opening + 1) }
         viewModelScope.launch {
             // The list is refreshed often, and favourites have to survive every refresh.
             settings[PreferencesKeys.PLAYLIST_STRATEGY] = PlaylistStrategy.KEEP
@@ -214,6 +225,7 @@ class TvLibraryViewModel @Inject constructor(
                 local = saved.local,
                 recent = saved.recent,
                 charts = saved.charts,
+                slides = saved.slides,
             )
         }
     }
@@ -227,6 +239,7 @@ class TvLibraryViewModel @Inject constructor(
             local = current.local.take(ROW_LIMIT),
             recent = current.recent,
             charts = current.charts,
+            slides = current.slides,
         )
         runCatching { snapshotFile.writeText(json.encodeToString(snapshot)) }
     }
@@ -242,7 +255,19 @@ class TvLibraryViewModel @Inject constructor(
                 .debounce(300)
                 .collectLatest { lists ->
                     playlists = lists
-                    _state.update { it.copy(hasPlaylists = lists.isNotEmpty()) }
+                    val accounts = lists.distinctBy {
+                        XtreamInput.decodeFromPlaylistUrlOrNull(it.url)?.copy(type = null) ?: it.url
+                    }
+                    _state.update {
+                        it.copy(
+                            hasPlaylists = lists.isNotEmpty(),
+                            listNames = if (accounts.size > 1) {
+                                lists.associate { list -> list.url to list.title }
+                            } else {
+                                emptyMap()
+                            },
+                        )
+                    }
                     if (lists.isEmpty()) {
                         withContext(Dispatchers.IO) { snapshotFile.delete() }
                         _state.update {
@@ -252,6 +277,7 @@ class TvLibraryViewModel @Inject constructor(
                                 weatherFixed = it.weatherFixed,
                                 tmdbEnabled = it.tmdbEnabled,
                                 updateOnOpen = it.updateOnOpen,
+                                opening = it.opening,
                             )
                         }
                         return@collectLatest
@@ -407,7 +433,11 @@ class TvLibraryViewModel @Inject constructor(
             val candidates = listOfNotNull(entry.title, entry.originalTitle)
                 .flatMap { byName[it.searchKey()].orEmpty() }
                 .filter { it.kind == kind }
-            return candidates.firstOrNull { it.year != null && it.year == entry.year }
+            fun distance(title: TvTitle): Int? {
+                val mine = title.year?.toIntOrNull() ?: return null
+                return kotlin.math.abs(mine - (entry.year?.toIntOrNull() ?: return null))
+            }
+            return candidates.filter { (distance(it) ?: 9) <= 1 }.minByOrNull { distance(it) ?: 9 }
                 ?: candidates.firstOrNull { it.year == null || entry.year == null }
         }
         val matched = trendingEntries
@@ -442,9 +472,42 @@ class TvLibraryViewModel @Inject constructor(
             }
             fromLatest.toMap() + fromTrends + known
         }
+        val latestMovies = newest(series = false)
+        fun slides(kind: TvSlideKind, entries: List<TrendingEntry>): List<TvSlide> = entries
+            .filter { it.backdrop != null && !it.plot.isNullOrBlank() }
+            .take(SLIDES_EACH)
+            .map { entry ->
+                TvSlide(
+                    kind = kind,
+                    name = entry.title,
+                    plot = entry.plot,
+                    rating = entry.rating,
+                    year = entry.year,
+                    backdrop = entry.backdrop,
+                    poster = entry.poster,
+                    date = entry.date,
+                    title = match(entry),
+                )
+            }
+            // Without an answer from TMDB, the films of the last visit are still good company.
+            .ifEmpty { current.slides.filter { it.kind == kind } }
+        val slides = mixSlides(
+            latestMovies.take(SLIDES_EACH).map { title ->
+                TvSlide(
+                    kind = TvSlideKind.ARRIVED,
+                    name = title.name,
+                    year = title.year,
+                    poster = title.cover,
+                    title = title,
+                )
+            },
+            slides(TvSlideKind.CINEMA, cinemaEntries),
+            slides(TvSlideKind.SOON, soonEntries),
+        )
         _state.update {
             it.copy(
-                latestMovies = newest(series = false),
+                slides = slides,
+                latestMovies = latestMovies,
                 latestSeries = newest(series = true),
                 trending = matched.map { (title, _) -> title }.take(ROW_LIMIT)
                     .ifEmpty { it.trending },
@@ -483,8 +546,12 @@ class TvLibraryViewModel @Inject constructor(
                 val known = preferences.getString(key, null)
                 val justImported = System.currentTimeMillis() -
                     preferences.getLong(KEY_LAST_REFRESH, 0L) < TimeUnit.MINUTES.toMillis(30)
-                if (known != check.fingerprint && !justImported) changed = true
-                preferences.edit { putString(key, check.fingerprint) }
+                val outdated = known != check.fingerprint && !justImported
+                if (outdated) changed = true
+                // With updates off nothing is imported, so the difference has to stay on record.
+                if (!outdated || state.value.updateOnOpen) {
+                    preferences.edit { putString(key, check.fingerprint) }
+                }
             }
             _state.update { it.copy(sync = null) }
             arrangeHome()
@@ -500,6 +567,7 @@ class TvLibraryViewModel @Inject constructor(
         val enabled = !state.value.updateOnOpen
         preferences.edit { putBoolean(KEY_UPDATE_ON_OPEN, enabled) }
         _state.update { it.copy(updateOnOpen = enabled) }
+        if (enabled && !state.value.refreshing) checkForUpdates()
     }
 
     private fun observeFavorites() {
@@ -515,6 +583,9 @@ class TvLibraryViewModel @Inject constructor(
         val key = preferences.getString(KEY_TMDB, null).orEmpty()
         if (key.isBlank()) return
         viewModelScope.launch {
+            val language = Locale.getDefault().toLanguageTag()
+            cinemaEntries = discoverRepository.cinema(key, language, dayFromNow(-45), dayFromNow(0))
+            soonEntries = discoverRepository.cinema(key, language, dayFromNow(1), dayFromNow(120))
             trendingEntries = discoverRepository.trending(
                 apiKey = key,
                 language = Locale.getDefault().toLanguageTag(),
@@ -538,6 +609,12 @@ class TvLibraryViewModel @Inject constructor(
                 .awaitAll()
             if (state.value.organized) arrangeHome()
         }
+    }
+
+    private fun dayFromNow(days: Int): String {
+        val calendar = java.util.Calendar.getInstance()
+        calendar.add(java.util.Calendar.DAY_OF_YEAR, days)
+        return java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
     }
 
     /** The key lives only on this TV: an APK anyone can download must not carry it. */
@@ -666,6 +743,7 @@ class TvLibraryViewModel @Inject constructor(
         val current = _playback.value
         if (current?.preview == true && current.title.key == title.key && title.kind == TvKind.LIVE) {
             _playback.value = current.copy(preview = false, fromPreview = true, queue = queue)
+            rememberLater(current.version, null)
             return
         }
         launchPlayback(TvPlayback(title, version ?: title.best, queue = queue), rank = version == null)
@@ -677,6 +755,7 @@ class TvLibraryViewModel @Inject constructor(
         val current = _playback.value
         if (current?.preview == true && current.title.key == title.key) return
         playJob?.cancel()
+        watchJob?.cancel()
         playJob = viewModelScope.launch {
             delay(PREVIEW_DELAY)
             begin(TvPlayback(title, title.best, queue = queue, preview = true), rank = false)
@@ -687,13 +766,14 @@ class TvLibraryViewModel @Inject constructor(
         if (_playback.value?.preview != false) stop()
     }
 
-    private fun launchPlayback(playback: TvPlayback, rank: Boolean) {
+    private fun launchPlayback(playback: TvPlayback, rank: Boolean, startAt: Long? = null) {
         playJob?.cancel()
+        watchJob?.cancel()
         _playback.value = playback
-        playJob = viewModelScope.launch { begin(playback, rank) }
+        playJob = viewModelScope.launch { begin(playback, rank, startAt) }
     }
 
-    private suspend fun begin(playback: TvPlayback, rank: Boolean) {
+    private suspend fun begin(playback: TvPlayback, rank: Boolean, startAt: Long? = null) {
         // A slow server must not hold the film back just to tell equal copies apart.
         val ranked = if (rank) {
             // Awaited from outside: a request already under way cannot be interrupted.
@@ -706,11 +786,12 @@ class TvLibraryViewModel @Inject constructor(
         val current = playback.copy(title = ranked, version = chosen)
         _playback.value = current
         if (current.title.kind == TvKind.LIVE) loadGuide(current.title)
-        if (!current.preview) remember(chosen, current.episode)
+        if (!current.preview) rememberLater(chosen, current.episode)
         val id = currentId(chosen)
         val episode = current.episode
         start(
-            if (episode == null) {
+            startAt = startAt,
+            command = if (episode == null) {
                 MediaCommand.Common(id)
             } else {
                 MediaCommand.XtreamEpisode(
@@ -722,7 +803,7 @@ class TvLibraryViewModel @Inject constructor(
                         title = episode.title,
                     ),
                 )
-            }
+            },
         )
     }
 
@@ -761,12 +842,18 @@ class TvLibraryViewModel @Inject constructor(
 
     fun retry() {
         val current = _playback.value ?: return
-        launchPlayback(current, rank = false)
+        launchPlayback(current, rank = false, startAt = positionToKeep(current))
     }
 
-    private suspend fun start(command: MediaCommand) {
+    /** Where the film was, so another copy of it goes on from the same minute. */
+    private fun positionToKeep(playback: TvPlayback): Long? = playerManager.player.value
+        ?.currentPosition
+        ?.takeIf { playback.title.kind != TvKind.LIVE && it > 0 }
+
+    private suspend fun start(command: MediaCommand, startAt: Long?) {
         try {
-            playerManager.play(command)
+            playerManager.play(command, applyContinueWatching = startAt == null)
+            if (startAt != null) playerManager.player.value?.seekTo(startAt)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -774,12 +861,13 @@ class TvLibraryViewModel @Inject constructor(
         }
     }
 
-    fun nextVersion() {
+    fun playVersion(version: TvItem) {
         val current = _playback.value ?: return
-        val versions = current.title.versions
-        if (versions.size < 2) return
-        val index = versions.indexOfFirst { it.id == current.version.id }
-        play(current.title, versions[(index + 1) % versions.size], current.queue)
+        launchPlayback(
+            playback = current.copy(version = version),
+            rank = false,
+            startAt = positionToKeep(current),
+        )
     }
 
     fun zap(step: Int) {
@@ -807,6 +895,7 @@ class TvLibraryViewModel @Inject constructor(
 
     /** Back from full screen: a channel opened from the list keeps playing beside it. */
     fun close() {
+        watchJob?.cancel()
         val current = _playback.value
         if (current?.fromPreview == true) {
             _playback.value = current.copy(preview = true, fromPreview = false)
@@ -817,6 +906,7 @@ class TvLibraryViewModel @Inject constructor(
 
     fun stop() {
         playJob?.cancel()
+        watchJob?.cancel()
         _playback.value = null
         playerManager.release()
     }
@@ -833,9 +923,36 @@ class TvLibraryViewModel @Inject constructor(
 
     // region recently watched
     // Kept outside the database because refreshing a list replaces its channels.
-    private fun remember(item: TvItem, episode: ContentEpisode?) {
+    /** Something opened by mistake is closed soon, and must not end up under what was watched. */
+    private fun rememberLater(item: TvItem, episode: ContentEpisode?) {
+        watchJob?.cancel()
         if (item.adult) return
-        val reference = "${item.playlistUrl}#${item.relationId ?: item.rawTitle}"
+        watchJob = viewModelScope.launch {
+            var seconds = 0
+            while (seconds < SECONDS_TO_REMEMBER) {
+                delay(1_000)
+                if (playerManager.isPlaying.value) seconds++
+            }
+            remember(item, episode)
+        }
+    }
+
+    fun forget(title: TvTitle) {
+        val references = title.versions.mapTo(HashSet(), ::referenceOf)
+        val left = recentReferences().filterNot { it in references }
+        preferences.edit {
+            putString(KEY_RECENT, left.joinToString("\n"))
+            references.forEach { remove(KEY_EPISODE + it) }
+        }
+        _state.update { state -> state.copy(recent = state.recent.filterNot { it.key == title.key }) }
+        viewModelScope.launch { saveSnapshot() }
+    }
+
+    private fun referenceOf(item: TvItem): String =
+        "${item.playlistUrl}#${item.relationId ?: item.rawTitle}"
+
+    private fun remember(item: TvItem, episode: ContentEpisode?) {
+        val reference = referenceOf(item)
         val previous = recentReferences().filterNot { it == reference }
         preferences.edit {
             putString(KEY_RECENT, (listOf(reference) + previous).take(ROW_LIMIT).joinToString("\n"))
@@ -987,6 +1104,9 @@ class TvLibraryViewModel @Inject constructor(
             "HBO Max" to 1899,
             "Globoplay" to 307,
         )
+        const val KEY_OPENING = "opening"
+        const val SLIDES_EACH = 5
+        const val SECONDS_TO_REMEMBER = 120
         const val KEY_TOTAL = "last-total"
         const val KEY_FINGERPRINT = "fingerprint:"
         const val KEY_UPDATE_ON_OPEN = "update-on-open"

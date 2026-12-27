@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -102,6 +106,10 @@ import kotlinx.coroutines.delay
 
 private const val CONTROLS_TIMEOUT = 5_000L
 private const val SEEK_STEP = 10_000L
+private const val INTRO_LENGTH = 60_000L
+private const val INTRO_WINDOW = 8 * 60_000L
+private const val INTRO_SETTLE = 20
+private val INTRO_RANGE = 5_000L..240_000L
 private const val SCRUB_COMMIT = 600L
 private const val SCRUB_LINGER = 1_400L
 
@@ -125,7 +133,8 @@ fun TvPlayerScreen(
     onPlayPause: () -> Unit,
     onFavorite: () -> Unit,
     onZap: (Int) -> Unit,
-    onNextVersion: () -> Unit,
+    listNames: Map<String, String>,
+    onVersion: (TvItem) -> Unit,
     onNextEpisode: () -> Unit,
     onRetry: () -> Unit,
     onEpisode: (ContentEpisode) -> Unit,
@@ -140,6 +149,9 @@ fun TvPlayerScreen(
     var duration by remember { mutableLongStateOf(0L) }
     var pending by remember(sourceKey) { mutableStateOf<Long?>(null) }
     var scrubbing by remember(sourceKey) { mutableStateOf(false) }
+    var introStart by remember(sourceKey) { mutableStateOf<Long?>(null) }
+    var introAdjusted by remember(sourceKey) { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
     var onZapButton by remember { mutableStateOf(false) }
     var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
     var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
@@ -157,6 +169,8 @@ fun TvPlayerScreen(
     val screenRequester = remember { FocusRequester() }
     val playRequester = remember { FocusRequester() }
     val timelineRequester = remember { FocusRequester() }
+    val introRequester = remember { FocusRequester() }
+    val offersIntro = !failed && playback.episode != null && position < INTRO_WINDOW
     val view = LocalView.current
 
     fun touch() {
@@ -176,7 +190,16 @@ fun TvPlayerScreen(
         interaction++
     }
 
+    /** No list says where the opening is: it skips the usual length, then what was learned. */
+    val introKey = "intro:${playback.title.key}"
+    fun skipIntro() {
+        introStart = pending ?: player?.currentPosition ?: return
+        introAdjusted = false
+        seek(preferences.getLong(introKey, INTRO_LENGTH))
+    }
+
     fun scrub(direction: Int, repeats: Int) {
+        introAdjusted = true
         if (repeats % SCRUB_EVERY == 0) seek(direction * scrubStep(repeats))
     }
 
@@ -218,8 +241,8 @@ fun TvPlayerScreen(
             if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
-    LaunchedEffect(interaction, controls, isPlaying) {
-        if (controls && isPlaying) {
+    LaunchedEffect(interaction, controls, isPlaying, choosing) {
+        if (controls && isPlaying && !choosing) {
             delay(CONTROLS_TIMEOUT)
             controls = false
         }
@@ -230,6 +253,19 @@ fun TvPlayerScreen(
         player?.seekTo(target)
         position = target
         pending = null
+    }
+    LaunchedEffect(introStart) {
+        val start = introStart ?: return@LaunchedEffect
+        val current = player ?: return@LaunchedEffect
+        // When the arrows corrected the jump, the next episodes of this series jump just as far.
+        var played = 0
+        while (played < INTRO_SETTLE) {
+            delay(1_000)
+            if (current.isPlaying) played++
+        }
+        val length = current.currentPosition - played * 1_000L - start
+        if (introAdjusted && length in INTRO_RANGE) preferences.edit { putLong(introKey, length) }
+        introStart = null
     }
     LaunchedEffect(scrubbing, pending) {
         if (scrubbing && pending == null) {
@@ -356,6 +392,15 @@ fun TvPlayerScreen(
                 )
             }
         }
+        if (choosing) {
+            TvVersionPanel(
+                playback = playback,
+                videoSize = videoSize,
+                listNames = listNames,
+                onVersion = onVersion,
+                onDismiss = { choosing = false },
+            )
+        }
         // Skipping never opens the buttons, so the arrows go on skipping.
         if (scrubbing && !controls && !live) {
             Box(
@@ -421,7 +466,7 @@ fun TvPlayerScreen(
                         position = pending ?: position,
                         duration = duration,
                         focusRequester = timelineRequester,
-                        below = playRequester,
+                        below = if (offersIntro) introRequester else playRequester,
                         onScrub = ::scrub,
                         onClick = onPlayPause,
                     )
@@ -447,6 +492,14 @@ fun TvPlayerScreen(
                             modifier = Modifier
                                 .widthIn(max = 280.dp)
                                 .onFocusChanged { onZapButton = it.hasFocus },
+                        )
+                    }
+                    if (offersIntro) {
+                        TvActionButton(
+                            text = stringResource(string.tv_player_skip_intro),
+                            icon = Icons.Rounded.FastForward,
+                            focusRequester = introRequester,
+                            onClick = ::skipIntro,
                         )
                     }
                     if (!live) {
@@ -549,8 +602,10 @@ fun TvPlayerScreen(
                     if (playback.title.versions.size > 1 && playback.episode == null) {
                         TvActionButton(
                             text = stringResource(string.tv_player_version),
+                            supportingText = playback.version.copyLabel(),
                             icon = Icons.Rounded.SwapHoriz,
-                            onClick = onNextVersion,
+                            onClick = { choosing = true },
+                            modifier = Modifier.widthIn(max = 280.dp),
                         )
                     }
                 }
@@ -574,6 +629,65 @@ fun TvPlayerScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Quality and audio of one copy, as far as the list tells. */
+@Composable
+private fun TvItem.copyLabel(): String = if (kind == TvKind.LIVE) {
+    quality.label ?: stringResource(string.tv_version_unknown)
+} else {
+    versionLabel(
+        item = this,
+        dubbed = stringResource(string.tv_version_dubbed),
+        subtitled = stringResource(string.tv_version_subtitled),
+        cinema = stringResource(string.tv_version_cinema),
+    )
+}
+
+/** Every copy of the title with where it comes from; the one playing shows its real size. */
+@Composable
+private fun TvVersionPanel(
+    playback: TvPlayback,
+    videoSize: VideoSize,
+    listNames: Map<String, String>,
+    onVersion: (TvItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    TvPanel(title = stringResource(string.tv_versions), onDismiss = onDismiss) {
+        val requester = remember { FocusRequester() }
+        RequestInitialFocus(true, requester)
+        val current = playback.title.versions.indexOfFirst { it.id == playback.version.id }
+        LazyColumn(
+            state = rememberLazyListState(current.coerceAtLeast(0)),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(max = 340.dp).focusGroup(),
+        ) {
+            itemsIndexed(playback.title.versions, key = { _, item -> item.id }) { index, item ->
+                val playing = index == current
+                val measured = "${videoSize.width} × ${videoSize.height}"
+                    .takeIf { playing && videoSize.width > 0 }
+                TvActionButton(
+                    text = listOfNotNull(
+                        stringResource(string.tv_version_playing).takeIf { playing },
+                        item.copyLabel(),
+                        measured,
+                    ).joinToString(" · "),
+                    supportingText = listOfNotNull(
+                        listNames[item.playlistUrl],
+                        item.category.trim().ifBlank { null },
+                        item.rawTitle.trim(),
+                    ).joinToString(" · "),
+                    icon = if (playing) Icons.Rounded.PlayArrow else Icons.Rounded.SwapHoriz,
+                    focusRequester = requester.takeIf { index == current.coerceAtLeast(0) },
+                    onClick = {
+                        onDismiss()
+                        if (!playing) onVersion(item)
+                    },
+                )
             }
         }
     }
