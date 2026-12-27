@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Thunderstorm
@@ -117,7 +118,6 @@ fun TvTopBar(
     focusRequester: FocusRequester,
     onSelect: (TvDestination) -> Unit,
     modifier: Modifier = Modifier,
-    showAdults: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -134,7 +134,7 @@ fun TvTopBar(
                 .focusRestorer(focusRequester)
                 .focusGroup()
         ) {
-            TvDestination.entries.filter { it != TvDestination.Adults || showAdults }.forEach { destination ->
+            TvDestination.entries.forEach { destination ->
                 TvTab(
                     destination = destination,
                     selected = destination == selected,
@@ -207,7 +207,6 @@ internal fun TvDestination.label(): String = stringResource(
         TvDestination.Movies -> string.tv_nav_movies
         TvDestination.Series -> string.tv_nav_series
         TvDestination.Favorites -> string.tv_nav_favorites
-        TvDestination.Adults -> string.tv_nav_adults
         TvDestination.Search -> string.tv_nav_search
         TvDestination.Settings -> string.tv_nav_settings
     }
@@ -259,9 +258,9 @@ private fun TvClock(weather: WeatherReport?) {
     ) {
         if (weather != null) {
             Icon(
-                imageVector = weatherIcon(weather.code),
+                imageVector = weatherIcon(weather.code, weather.daylight),
                 contentDescription = weatherLabel(weather.code),
-                tint = weatherTint(weather.code),
+                tint = weatherTint(weather.code, weather.daylight),
                 modifier = Modifier.size(24.dp)
             )
             Text(
@@ -293,16 +292,16 @@ private fun TvClock(weather: WeatherReport?) {
     }
 }
 
-internal fun weatherIcon(code: Int): ImageVector = when (code) {
-    0, 1 -> Icons.Rounded.WbSunny
+internal fun weatherIcon(code: Int, daylight: Boolean): ImageVector = when (code) {
+    0, 1 -> if (daylight) Icons.Rounded.WbSunny else Icons.Rounded.Bedtime
     2 -> Icons.Rounded.WbCloudy
     in 51..67, in 80..82 -> Icons.Rounded.WaterDrop
     in 95..99 -> Icons.Rounded.Thunderstorm
     else -> Icons.Rounded.Cloud
 }
 
-private fun weatherTint(code: Int): Color = when (code) {
-    0, 1 -> TvColors.Focus
+private fun weatherTint(code: Int, daylight: Boolean): Color = when (code) {
+    0, 1 -> if (daylight) TvColors.Focus else TvColors.Accent
     in 51..67, in 80..99 -> TvColors.Accent
     else -> TvColors.TextPrimary
 }

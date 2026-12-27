@@ -79,6 +79,7 @@ data class TvLibraryState(
     val charts: List<TvChart> = emptyList(),
     val local: List<TvTitle> = emptyList(),
     val recent: List<TvTitle> = emptyList(),
+    /** Kept out of every shared list: only their own folders, at the end, show them. */
     val adults: List<TvTitle> = emptyList(),
     val favoriteIds: Set<Int> = emptySet(),
     val weather: WeatherReport? = null,
@@ -179,6 +180,7 @@ class TvLibraryViewModel @Inject constructor(
     private var chartEntries: List<Triple<String, Boolean, List<TrendingEntry>>> = emptyList()
     private val latest = java.util.concurrent.ConcurrentHashMap<String, List<LatestEntry>>()
     private val fullyLoaded = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val loadedSeasons = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var latestJob: Job? = null
     private var weatherJob: Job? = null
     private var playJob: Job? = null
@@ -343,7 +345,7 @@ class TvLibraryViewModel @Inject constructor(
             }.awaitAll().flatten()
         }
         // Insertion order is the provider's own order, which is what people expect for channels.
-        val live = items.filter { it.kind == TvKind.LIVE }.sortedBy { it.id }.map(::liveTitle)
+        val live = liveTitles(items.filter { it.kind == TvKind.LIVE }.sortedBy { it.id })
         val movies = groupTitles(items.filter { it.kind == TvKind.MOVIE }).dubbedFirst()
         organizing(90)
         val series = groupTitles(items.filter { it.kind == TvKind.SERIES }).dubbedFirst()
@@ -543,6 +545,9 @@ class TvLibraryViewModel @Inject constructor(
         val key = value.trim()
         preferences.edit { putString(KEY_TMDB, key) }
         _state.update { it.copy(tmdbEnabled = key.isNotBlank()) }
+        // Whatever was opened without the key deserves another look.
+        fullyLoaded.clear()
+        loadedSeasons.clear()
         loadTrending()
     }
 
@@ -576,6 +581,8 @@ class TvLibraryViewModel @Inject constructor(
                 name = title.name,
                 year = title.year ?: fromServer?.year,
                 series = title.kind == TvKind.SERIES,
+                tmdbId = fromServer?.tmdbId,
+                originalName = fromServer?.originalName,
             )
         } else {
             null
@@ -586,12 +593,46 @@ class TvLibraryViewModel @Inject constructor(
             val earlier = known[title.key]
             val loaded = fromServer ?: ContentDetails()
             known + (title.key to loaded.copy(
+                tmdbId = fromTmdb?.tmdbId ?: loaded.tmdbId,
+                episodes = loaded.episodes.map {
+                    it.copy(title = episodeName(it.title, title.name))
+                },
                 plot = loaded.plot ?: earlier?.plot ?: fromTmdb?.plot,
                 genre = loaded.genre ?: earlier?.genre,
                 rating = loaded.rating ?: earlier?.rating ?: fromTmdb?.rating,
                 year = loaded.year ?: earlier?.year ?: fromTmdb?.year,
                 // TMDB has the full-size picture; providers usually link a small copy of it.
                 backdrop = fromTmdb?.backdrop ?: loaded.backdrop ?: earlier?.backdrop,
+            ))
+        }
+    }
+
+    /** Names, plots and pictures the provider left out of the episodes of one season. */
+    suspend fun loadSeason(title: TvTitle, season: Int) {
+        val key = preferences.getString(KEY_TMDB, null).orEmpty()
+        val tmdbId = details.value[title.key]?.tmdbId
+        val mark = "${title.key}#$season"
+        if (key.isBlank() || title.adult || tmdbId == null || mark in loadedSeasons) return
+        val found = discoverRepository.seasonEpisodes(
+            apiKey = key,
+            language = Locale.getDefault().toLanguageTag(),
+            tmdbId = tmdbId,
+            season = season,
+        ) ?: return
+        loadedSeasons += mark
+        _details.update { known ->
+            val current = known[title.key] ?: return@update known
+            known + (title.key to current.copy(
+                episodes = current.episodes.map { episode ->
+                    val extra = found[episode.number].takeIf { episode.season == season }
+                        ?: return@map episode
+                    episode.copy(
+                        title = episode.title.ifBlank { episodeName(extra.title, title.name) },
+                        plot = episode.plot ?: extra.plot,
+                        image = extra.image ?: episode.image,
+                        minutes = episode.minutes ?: extra.minutes,
+                    )
+                },
             ))
         }
     }
@@ -706,7 +747,10 @@ class TvLibraryViewModel @Inject constructor(
         guideJob?.cancel()
         guideJob = viewModelScope.launch {
             delay(400)
-            val entries = discoverRepository.guide(title.best.playlistUrl, title.best.streamId)
+            // The guide is often attached to just one of the copies of a channel.
+            val entries = title.versions.take(3).firstNotNullOfOrNull { item ->
+                discoverRepository.guide(item.playlistUrl, item.streamId).ifEmpty { null }
+            }.orEmpty()
             _guide.value = title.key to entries
         }
     }

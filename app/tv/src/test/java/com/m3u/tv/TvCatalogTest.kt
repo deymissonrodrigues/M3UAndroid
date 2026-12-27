@@ -81,4 +81,50 @@ class TvCatalogTest {
         assertFalse(isGoiasStation("Globo SP"))
         assertFalse(isGoiasStation("TV Anhanguera Palmas TO"))
     }
+
+    @Test
+    fun `an episode keeps only its own name`() {
+        assertEquals("Piloto", episodeName("O Mentalista S01E01 - Piloto", "O Mentalista"))
+        assertEquals("", episodeName("O Mentalista S01 E01", "O Mentalista"))
+        assertEquals("", episodeName("O Mentalista - S01E01 [Dublado]", "O Mentalista"))
+        assertEquals("", episodeName("Episódio 1", "O Mentalista"))
+        assertEquals("", episodeName("", "O Mentalista"))
+        assertEquals("Cabelo Ruivo", episodeName("Cabelo Ruivo", "O Mentalista"))
+        assertEquals("Fita Vermelha", episodeName("1x02 Fita Vermelha", "O Mentalista"))
+    }
+
+    @Test
+    fun `holding the arrow moves faster than pressing it once`() {
+        assertEquals(10_000L, scrubStep(0))
+        assertTrue(scrubStep(4) < scrubStep(40) && scrubStep(40) < scrubStep(80))
+    }
+
+    @Test
+    fun `a channel opens in 4K and falls back to HD only without it`() {
+        fun channel(title: String, category: String = "Canais") = tvItem(
+            id = nextId++, title = title, category = category, cover = null, relationId = null,
+            playlistUrl = "list", kind = TvKind.LIVE,
+        )
+        val titles = liveTitles(
+            listOf(
+                channel("GLOBO ANHANGUERA GOIANIA HD"),
+                channel("GLOBO ANHANGUERA GOIÂNIA 4K"),
+                channel("GLOBO ANHANGUERA GOIANIA FHD"),
+                channel("GLOBO TV ANHANGUERA ANAPOLIS SD"),
+                channel("GLOBO TV ANHANGUERA ANAPOLIS HD"),
+                channel("SPORTV 2 HD"),
+                channel("SPORTV HD"),
+            )
+        )
+        assertEquals(
+            listOf(
+                "GLOBO ANHANGUERA GOIÂNIA 4K",
+                "GLOBO TV ANHANGUERA ANAPOLIS HD",
+                "SPORTV 2 HD",
+                "SPORTV HD",
+            ),
+            titles.map { it.name },
+        )
+        assertEquals(3, titles.first().versions.size)
+    }
 }

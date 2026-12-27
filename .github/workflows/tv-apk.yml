@@ -27,14 +27,30 @@ jobs:
         with:
           cache-read-only: false
       # Mantém a mesma assinatura entre versões, para atualizar sem desinstalar.
-      - name: Assinatura
-        uses: actions/cache@v4
+      # ANDROID_USER_HOME é fixado porque o Gradle procurava a chave em outra pasta.
+      - name: Recuperar a assinatura
+        id: assinatura
+        uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
-          key: tv-debug-keystore-v1
+          key: tv-debug-keystore-v2
+      - name: Criar a assinatura na primeira vez
+        if: steps.assinatura.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -keystore ~/.android/debug.keystore -storetype PKCS12 \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=TV de Deymisson"
+      - name: Guardar a assinatura
+        if: steps.assinatura.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: tv-debug-keystore-v2
       - name: Compilar, testar e gerar APK
         run: |
           set -o pipefail
+          export ANDROID_USER_HOME="$HOME/.android"
           if ! ./gradlew :i18n:testDebugUnitTest :app:tv:testDebugUnitTest :app:tv:assembleRelease --continue 2>&1 | tee build.log; then
             grep -hE "^e: |FAILED|error:|What went wrong|Error at|Missing class|AAPT" -A3 build.log | sed "s#file://$PWD/##" | head -c 14000 > errors.txt
             split -C 3500 errors.txt part-
@@ -51,4 +67,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/tv/build/outputs/published-apk/release/*.apk tv.apk
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          digest() { "$signer" verify --print-certs "$1" | grep -m1 -oE "SHA-256 digest: [0-9a-f]+" | cut -d" " -f3; }
+          mine=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | sha256sum | cut -d" " -f1)
+          [ "$(digest tv.apk)" = "$mine" ] || { echo "::error::O APK não usou a assinatura guardada"; exit 1; }
+          mkdir anterior && gh release download tv -p tv.apk -D anterior --repo "$GITHUB_REPOSITORY" || true
+          if [ -f anterior/tv.apk ]; then
+            [ "$(digest anterior/tv.apk)" = "$mine" ] && r="instala por cima" || r="exige desinstalar"
+            echo "::notice title=Assinatura::Em relação ao APK anterior: $r"
+          fi
           gh release upload tv tv.apk --clobber --repo "$GITHUB_REPOSITORY"

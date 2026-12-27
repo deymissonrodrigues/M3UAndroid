@@ -205,6 +205,7 @@ fun App(
                         )
                     },
                     onFavorite = { libraryViewModel.toggleFavorite(title) },
+                    onSeason = { season -> libraryViewModel.loadSeason(title, season) },
                 )
             }
 
@@ -215,7 +216,6 @@ fun App(
                         selected = destination,
                         weather = library.weather,
                         focusRequester = tabs,
-                        showAdults = library.adults.isNotEmpty(),
                         onSelect = {
                             focusContent = false
                             destination = it
@@ -338,17 +338,14 @@ private fun BrowseDestination(
 
         TvDestination.Live -> live()
 
-        TvDestination.Movies, TvDestination.Series, TvDestination.Adults -> TvCatalogScreen(
+        TvDestination.Movies, TvDestination.Series -> TvCatalogScreen(
             screen = destination.name,
-            all = when (destination) {
-                TvDestination.Movies -> library.movies
-                TvDestination.Series -> library.series
-                else -> library.adults
-            },
-            latest = when (destination) {
-                TvDestination.Movies -> library.latestMovies
-                TvDestination.Series -> library.latestSeries
-                else -> emptyList()
+            kind = if (destination == TvDestination.Movies) TvKind.MOVIE else TvKind.SERIES,
+            all = if (destination == TvDestination.Movies) library.movies else library.series,
+            latest = if (destination == TvDestination.Movies) {
+                library.latestMovies
+            } else {
+                library.latestSeries
             },
             state = library,
             memory = memory,

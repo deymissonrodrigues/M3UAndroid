@@ -58,6 +58,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -289,6 +290,9 @@ fun TvCenteredMessage(text: String) {
     }
 }
 
+/** Each section keeps its own favourites, and the folder is there even before the first one. */
+private const val FAVORITE_FOLDER = "#favorites"
+
 private data class TvFolder(val id: String, val name: String, val titles: List<TvTitle>)
 
 private fun tvFolders(
@@ -299,24 +303,34 @@ private fun tvFolders(
     favoriteName: String,
     uhdName: String,
     allName: String,
+    adults: List<TvTitle>,
 ): List<TvFolder> {
-    val groups = LinkedHashMap<String, MutableList<TvTitle>>()
-    all.forEach { title ->
-        title.versions.mapTo(LinkedHashSet()) { it.category }.forEach { category ->
-            if (category.isNotBlank()) groups.getOrPut(category) { mutableListOf() } += title
+    fun byCategory(titles: List<TvTitle>): List<TvFolder> {
+        val groups = LinkedHashMap<String, MutableList<TvTitle>>()
+        titles.forEach { title ->
+            title.versions.mapTo(LinkedHashSet()) { it.category }.forEach { category ->
+                if (category.isNotBlank()) groups.getOrPut(category) { mutableListOf() } += title
+            }
         }
+        return groups.map { (name, members) -> TvFolder(name, name.trim(), members) }
+    }
+    val ordinary = byCategory(all)
+    // Adult folders close the list, and nothing in them shows up anywhere else.
+    val taken = ordinary.mapTo(HashSet()) { it.id }
+    val adultFolders = byCategory(adults).map { folder ->
+        if (folder.id in taken) folder.copy(id = "adult:" + folder.id) else folder
     }
     return listOf(
         TvFolder("#latest", latestName, latest),
-        TvFolder("#favorites", favoriteName, all.filter { title ->
+        TvFolder(FAVORITE_FOLDER, favoriteName, all.filter { title ->
             title.versions.any { it.id in favoriteIds }
         }),
         TvFolder("#4k", uhdName, all.filter { title ->
             title.versions.any { it.quality == TvQuality.UHD }
         }),
         TvFolder("#all", allName, all),
-    ).filter { it.titles.isNotEmpty() } +
-        groups.map { (name, titles) -> TvFolder(name, name.trim(), titles) }
+    ).filter { it.titles.isNotEmpty() || it.id == FAVORITE_FOLDER && all.isNotEmpty() } +
+        ordinary + adultFolders
 }
 
 /** Folders, channels and, on the right, the channel under focus already playing. */
@@ -336,10 +350,20 @@ fun TvLiveScreen(
     onFavorite: (TvTitle) -> Unit,
 ) {
     val localName = stringResource(string.tv_category_local)
+    val uhdName = stringResource(string.tv_category_4k)
     val favoriteName = stringResource(string.tv_category_favorites)
     val allName = stringResource(string.tv_category_all)
-    val folders = remember(state.live, state.local, state.favoriteIds, localName) {
-        tvFolders(state.live, state.local, state.favoriteIds, localName, favoriteName, "", allName)
+    val folders = remember(state.live, state.local, state.adults, state.favoriteIds, localName) {
+        tvFolders(
+            all = state.live,
+            latest = state.local,
+            favoriteIds = state.favoriteIds,
+            latestName = localName,
+            favoriteName = favoriteName,
+            uhdName = uhdName,
+            allName = allName,
+            adults = state.adults.filter { it.kind == TvKind.LIVE },
+        )
     }
     val leave by rememberUpdatedState(onLeave)
     DisposableEffect(Unit) { onDispose { leave() } }
@@ -348,7 +372,7 @@ fun TvLiveScreen(
         RequestInitialFocus(takeFocus, tabs)
         return
     }
-    var folderId by rememberSaveable { mutableStateOf(folders.first().id) }
+    var folderId by rememberSaveable { mutableStateOf(folders.first { it.titles.isNotEmpty() }.id) }
     val folder = folders.firstOrNull { it.id == folderId } ?: folders.first()
     val restoreKey = remember { memory.get(LIVE) }
     val restoring = remember { folder.titles.any { it.key == restoreKey } }
@@ -381,7 +405,11 @@ fun TvLiveScreen(
                 )
             }
         }
-        LazyColumn(
+        if (folder.titles.isEmpty()) {
+            Box(Modifier.weight(1f)) {
+                TvCenteredMessage(stringResource(string.tv_empty_favorites))
+            }
+        } else LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 12.dp, bottom = 32.dp),
@@ -468,7 +496,7 @@ private fun TvChannelRow(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 fontFamily = TvFonts.Body,
-                maxLines = 1,
+                maxLines = if (focused) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -572,6 +600,7 @@ fun TvGuide(guide: List<GuideEntry>?) {
 @Composable
 fun TvCatalogScreen(
     screen: String,
+    kind: TvKind,
     all: List<TvTitle>,
     latest: List<TvTitle>,
     state: TvLibraryState,
@@ -585,15 +614,24 @@ fun TvCatalogScreen(
     val favoriteName = stringResource(string.tv_category_favorites)
     val uhdName = stringResource(string.tv_category_4k)
     val allName = stringResource(string.tv_category_all)
-    val folders = remember(all, latest, state.favoriteIds, latestName) {
-        tvFolders(all, latest, state.favoriteIds, latestName, favoriteName, uhdName, allName)
+    val folders = remember(all, latest, state.adults, state.favoriteIds, latestName) {
+        tvFolders(
+            all = all,
+            latest = latest,
+            favoriteIds = state.favoriteIds,
+            latestName = latestName,
+            favoriteName = favoriteName,
+            uhdName = uhdName,
+            allName = allName,
+            adults = state.adults.filter { it.kind == kind },
+        )
     }
     if (folders.isEmpty()) {
         TvWaiting(state)
         RequestInitialFocus(takeFocus, tabs)
         return
     }
-    var folderId by rememberSaveable(screen) { mutableStateOf(folders.first().id) }
+    var folderId by rememberSaveable(screen) { mutableStateOf(folders.first { it.titles.isNotEmpty() }.id) }
     val folder = folders.firstOrNull { it.id == folderId } ?: folders.first()
     val restoreTitle = remember { memory.get(screen) }
     val titleRequester = remember { FocusRequester() }
@@ -623,7 +661,11 @@ fun TvCatalogScreen(
                 )
             }
         }
-        TvTitleGrid(
+        if (folder.titles.isEmpty()) {
+            Box(Modifier.weight(1f)) {
+                TvCenteredMessage(stringResource(string.tv_empty_favorites))
+            }
+        } else TvTitleGrid(
             titles = folder.titles,
             favoriteIds = state.favoriteIds,
             restoreKey = restoreTitle,
@@ -673,7 +715,7 @@ private fun TvFolderRow(
                 fontSize = 14.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 fontFamily = TvFonts.Body,
-                maxLines = 1,
+                maxLines = if (focused) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -920,6 +962,7 @@ fun TvDetailsScreen(
     onPlay: (TvItem?) -> Unit,
     onPlayEpisode: (ContentEpisode) -> Unit,
     onFavorite: () -> Unit,
+    onSeason: suspend (Int) -> Unit,
 ) {
     val series = title.kind == TvKind.SERIES
     val episodes = details?.episodes.orEmpty()
@@ -933,72 +976,83 @@ fun TvDetailsScreen(
         ready = !series || episodes.isNotEmpty() || detailsLoaded,
         target = if (series && episodes.isEmpty()) secondary else primary,
     )
+    LaunchedEffect(title.key, season, detailsLoaded) {
+        if (detailsLoaded && season != null) onSeason(season)
+    }
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 56.dp)
+    // One long page: going down to the episodes leaves the whole screen to them.
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(top = 56.dp, bottom = 40.dp),
+        modifier = Modifier.fillMaxSize()
     ) {
-        TvTitleSummary(
-            title = title,
-            details = details,
-            hint = details?.cast?.takeIf { !series },
-            modifier = Modifier.padding(start = 48.dp).widthIn(max = 620.dp),
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .padding(start = 48.dp)
-                .focusGroup()
-        ) {
-            if (!series) {
-                TvActionButton(
-                    text = stringResource(string.tv_watch),
-                    icon = Icons.Rounded.PlayArrow,
-                    focusRequester = primary,
-                    onClick = { onPlay(null) },
-                )
-            } else if (resume != null) {
-                TvActionButton(
-                    text = stringResource(string.tv_watch_episode, resume.season, resume.number),
-                    icon = Icons.Rounded.PlayArrow,
-                    focusRequester = primary,
-                    onClick = { onPlayEpisode(resume) },
-                )
-            }
-            TvActionButton(
-                text = stringResource(
-                    if (favorite) string.tv_favorite_remove else string.tv_favorite_add
-                ),
-                icon = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                focusRequester = secondary,
-                onClick = onFavorite,
+        item(key = "summary") {
+            TvTitleSummary(
+                title = title,
+                details = details,
+                hint = details?.cast?.takeIf { !series },
+                modifier = Modifier.padding(start = 48.dp).widthIn(max = 620.dp),
             )
         }
-        if (!series && title.versions.size > 1) {
-            TvRowTitle(stringResource(string.tv_versions), Modifier.padding(start = 48.dp, top = 6.dp))
-            val dubbed = stringResource(string.tv_version_dubbed)
-            val subtitled = stringResource(string.tv_version_subtitled)
-            val cinema = stringResource(string.tv_version_cinema)
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
-                modifier = Modifier.focusGroup()
+        item(key = "actions") {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .padding(start = 48.dp)
+                    .focusGroup()
             ) {
-                items(title.versions, key = { it.id }) { version ->
+                if (!series) {
                     TvActionButton(
-                        text = versionLabel(version, dubbed, subtitled, cinema),
-                        supportingText = version.category,
+                        text = stringResource(string.tv_watch),
                         icon = Icons.Rounded.PlayArrow,
-                        onClick = { onPlay(version) },
-                        modifier = Modifier.widthIn(max = 300.dp),
+                        focusRequester = primary,
+                        onClick = { onPlay(null) },
                     )
+                } else if (resume != null) {
+                    TvActionButton(
+                        text = stringResource(string.tv_watch_episode, resume.season, resume.number),
+                        icon = Icons.Rounded.PlayArrow,
+                        focusRequester = primary,
+                        onClick = { onPlayEpisode(resume) },
+                    )
+                }
+                TvActionButton(
+                    text = stringResource(
+                        if (favorite) string.tv_favorite_remove else string.tv_favorite_add
+                    ),
+                    icon = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    focusRequester = secondary,
+                    onClick = onFavorite,
+                )
+            }
+        }
+        if (!series && title.versions.size > 1) {
+            item(key = "versions") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvRowTitle(stringResource(string.tv_versions), Modifier.padding(start = 48.dp, top = 6.dp))
+                    val dubbed = stringResource(string.tv_version_dubbed)
+                    val subtitled = stringResource(string.tv_version_subtitled)
+                    val cinema = stringResource(string.tv_version_cinema)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
+                        modifier = Modifier.focusGroup()
+                    ) {
+                        items(title.versions, key = { it.id }) { version ->
+                            TvActionButton(
+                                text = versionLabel(version, dubbed, subtitled, cinema),
+                                supportingText = version.category,
+                                icon = Icons.Rounded.PlayArrow,
+                                onClick = { onPlay(version) },
+                                modifier = Modifier.widthIn(max = 300.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
-        if (series) {
-            if (episodes.isEmpty()) {
+        if (series && episodes.isEmpty()) {
+            item(key = "waiting") {
                 Text(
                     text = stringResource(
                         if (detailsLoaded) string.tv_episodes_empty else string.tv_episodes_loading
@@ -1008,7 +1062,10 @@ fun TvDetailsScreen(
                     fontFamily = TvFonts.Body,
                     modifier = Modifier.padding(start = 48.dp),
                 )
-            } else {
+            }
+        }
+        if (series && episodes.isNotEmpty()) {
+            item(key = "seasons") {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(horizontal = 48.dp, vertical = 4.dp),
@@ -1023,56 +1080,96 @@ fun TvDetailsScreen(
                         )
                     }
                 }
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(start = 48.dp, end = 48.dp, bottom = 32.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusGroup()
-                ) {
-                    items(episodes.filter { it.season == season }, key = { it.id }) { episode ->
-                        TvEpisodeRow(episode, onClick = { onPlayEpisode(episode) })
-                    }
-                }
+            }
+            val shown = episodes.filter { it.season == season }
+            val illustrated = shown.any { it.image != null }
+            items(shown, key = { "episode-${it.id}" }) { episode ->
+                TvEpisodeRow(
+                    episode = episode,
+                    illustrated = illustrated,
+                    onClick = { onPlayEpisode(episode) },
+                    modifier = Modifier.padding(horizontal = 48.dp),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TvEpisodeRow(episode: ContentEpisode, onClick: () -> Unit) {
+private fun TvEpisodeRow(
+    episode: ContentEpisode,
+    illustrated: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var focused by remember { mutableStateOf(false) }
     val number = stringResource(string.tv_episode, episode.number)
+    val duration = episode.minutes?.let { stringResource(string.tv_minutes, it) }
     TvPlainFocus(
         onClick = onClick,
-        label = "$number. ${episode.title}",
+        label = listOfNotNull(number, episode.title.ifBlank { null }, duration, episode.plot)
+            .joinToString(". "),
         onFocusChange = { focused = it },
         shape = RoundedCornerShape(12.dp),
         background = if (focused) TvColors.Focus else TvColors.Surface.copy(alpha = 0.82f),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(if (illustrated) 8.dp else 14.dp),
         ) {
-            Text(
-                text = listOf(number, episode.title).filter { it.isNotBlank() }.joinToString("  "),
-                color = if (focused) TvColors.OnFocus else TvColors.TextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = TvFonts.Body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            episode.plot?.let {
-                Text(
-                    text = it,
-                    color = if (focused) TvColors.OnFocus else TvColors.TextSecondary,
-                    fontSize = 13.sp,
-                    fontFamily = TvFonts.Body,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (illustrated) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .width(160.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(TvColors.SurfaceRaised)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, tint = TvColors.TextMuted)
+                    AsyncImage(
+                        model = episode.image,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (episode.title.isBlank()) number else "${episode.number}. ${episode.title}",
+                        color = if (focused) TvColors.OnFocus else TvColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = TvFonts.Body,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    duration?.let {
+                        TvMeta(it, if (focused) TvColors.OnFocus else TvColors.TextSecondary)
+                    }
+                }
+                episode.plot?.let {
+                    Text(
+                        text = it,
+                        color = if (focused) TvColors.OnFocus else TvColors.TextSecondary,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        fontFamily = TvFonts.Body,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

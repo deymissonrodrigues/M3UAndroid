@@ -106,6 +106,7 @@ internal fun tvItem(
     traits: TvFolderTraits = TvFolderTraits(category),
 ): TvItem {
     if (kind == TvKind.LIVE) {
+        val shown = Normalizer.normalize(title, Normalizer.Form.NFKC).uppercase(Locale.ROOT)
         return TvItem(
             id = id,
             rawTitle = title,
@@ -116,7 +117,9 @@ internal fun tvItem(
             relationId = relationId,
             playlistUrl = playlistUrl,
             kind = kind,
-            quality = TvQuality.UNKNOWN,
+            quality = QUALITY_TOKENS.firstOrNull { (_, token) -> token.containsMatchIn(shown) }?.first
+                ?: traits.quality
+                ?: TvQuality.UNKNOWN,
             subtitled = false,
             cinemaRecording = false,
             streamId = streamId,
@@ -185,13 +188,32 @@ private fun title(key: String, year: String?, copies: List<TvItem>): TvTitle {
     )
 }
 
-internal fun liveTitle(item: TvItem): TvTitle = TvTitle(
-    key = "LIVE:${item.streamId}:${item.playlistUrl.hashCode()}",
-    name = item.name,
-    year = null,
-    kind = TvKind.LIVE,
-    versions = listOf(item),
+private val LIVE_QUALITY = Regex(
+    "\\b(4K|UHD|ULTRA\\s?HD|2160P?|FHD|FULL\\s?HD|1080P?|HD|720P?|SD|480P?|H\\.?26[45]|HEVC)\\b"
 )
+
+/**
+ * One entry per channel, opening in its best picture: 4K, and HD only where there is no 4K. The
+ * other copies stay as versions, in the provider's own channel order.
+ */
+internal fun liveTitles(items: List<TvItem>): List<TvTitle> = items
+    .groupBy { item ->
+        val name = Normalizer.normalize(item.name, Normalizer.Form.NFKC).folded()
+        val station = name.replace(LIVE_QUALITY, " ").searchKey().ifBlank { name }
+        Triple(item.playlistUrl, item.adult, station)
+    }
+    .values
+    .map { copies ->
+        val versions = copies.sortedByDescending { it.score }
+        val best = versions.first()
+        TvTitle(
+            key = "LIVE:${best.streamId}:${best.playlistUrl.hashCode()}",
+            name = best.name,
+            year = null,
+            kind = TvKind.LIVE,
+            versions = versions,
+        )
+    }
 
 private val GOIAS_STATION = Regex(
     "ANHANGUERA|SERRA DOURADA|BRASIL CENTRAL|\\bTBC\\b|\\bGOIANIA\\b|\\bGOIAS\\b|" +
@@ -211,3 +233,20 @@ internal fun versionLabel(item: TvItem, dubbed: String, subtitled: String, cinem
         if (item.subtitled) subtitled else dubbed,
         cinema.takeIf { item.cinemaRecording },
     ).joinToString(" · ")
+
+private val EPISODE_MARK = Regex(
+    "\\b[ST]\\s?\\d{1,3}\\s?[.:|-]?\\s?(?:EP?|X)\\s?\\d{1,4}\\b|\\b\\d{1,2}X\\d{1,3}\\b",
+    RegexOption.IGNORE_CASE,
+)
+private val EPISODE_ONLY = Regex("(EPISODIO|EPISODE|EPISODIOS|EP|CAPITULO|CAP|AULA)?\\s*\\d{0,4}")
+
+/** The name of the episode itself: servers send "Series S01E01 Name", or no name at all. */
+internal fun episodeName(raw: String, series: String): String {
+    val mark = EPISODE_MARK.findAll(raw).lastOrNull()
+    var name = if (mark != null) raw.substring(mark.range.last + 1) else raw
+    name = name.replace(BRACKETS, " ").replace(SPACES, " ").trim(' ', '-', '–', '|', ':', '.')
+    if (mark == null && name.startsWith(series, ignoreCase = true)) {
+        name = name.drop(series.length).trim(' ', '-', '–', '|', ':', '.')
+    }
+    return name.takeUnless { EPISODE_ONLY.matches(it.searchKey()) }.orEmpty()
+}

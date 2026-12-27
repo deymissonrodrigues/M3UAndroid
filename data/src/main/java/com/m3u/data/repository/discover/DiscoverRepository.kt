@@ -48,9 +48,13 @@ data class ContentEpisode(
     val extension: String,
     val plot: String?,
     val image: String?,
+    val minutes: Int? = null,
 )
 
 data class ContentDetails(
+    /** The number TMDB knows the title by, from the provider or from a search. */
+    val tmdbId: Int? = null,
+    val originalName: String? = null,
     val plot: String? = null,
     val genre: String? = null,
     val rating: String? = null,
@@ -92,6 +96,7 @@ data class WeatherReport(
     val city: String,
     val temperature: Int,
     val code: Int,
+    val daylight: Boolean,
     val days: List<WeatherDay>,
 )
 
@@ -227,39 +232,107 @@ class DiscoverRepository @Inject constructor(
                 .sortedBy { it.start }
         }
 
-    /** Fills in what the provider did not send: plot, score and full-size art. */
+    /**
+     * Fills in what the provider did not send: plot, score and full-size art. The provider's own
+     * TMDB number settles it; otherwise every name the title goes by is tried until one has art.
+     */
     suspend fun lookup(
         apiKey: String,
         language: String,
         name: String,
         year: String?,
         series: Boolean,
+        tmdbId: Int? = null,
+        originalName: String? = null,
     ): ContentDetails? = withContext(Dispatchers.IO) {
-        fun search(withYear: Boolean): JsonObject? {
-            val url = "https://api.themoviedb.org/3/search/${if (series) "tv" else "movie"}"
-                .toHttpUrlOrNull()!!
-                .newBuilder()
-                .addQueryParameter("language", language)
-                .addQueryParameter("query", name)
-                .apply {
-                    if (withYear) {
-                        addQueryParameter(if (series) "first_air_date_year" else "year", year)
-                    }
-                    if (apiKey.length < 64) addQueryParameter("api_key", apiKey)
-                }
-                .build()
-            val root = getObject(publicClient, url.toString(), apiKey.takeIf { it.length >= 64 })
-            return (root?.get("results") as? JsonArray)?.firstOrNull() as? JsonObject
-        }
-        val item = (if (year != null) search(true) else null)
-            ?: search(false)
-            ?: return@withContext null
-        ContentDetails(
-            plot = item.text("overview"),
-            rating = item.rating(),
-            year = item.year(),
-            backdrop = item.text("backdrop_path")?.let { TMDB_IMAGE + it },
+        val kind = if (series) "tv" else "movie"
+        fun JsonObject.toDetails() = ContentDetails(
+            tmdbId = text("id")?.toIntOrNull(),
+            plot = text("overview"),
+            rating = rating(),
+            year = year(),
+            backdrop = text("backdrop_path")?.let { TMDB_IMAGE + it },
         )
+
+        val known = tmdbId?.let { tmdb(apiKey, language, "$kind/$it") }?.toDetails()
+        if (known?.backdrop != null) return@withContext known
+
+        val wantedYear = year?.toIntOrNull()
+        fun search(query: String, withYear: Boolean): JsonObject? {
+            val parameters = buildList {
+                add("query" to query)
+                if (withYear) add((if (series) "first_air_date_year" else "year") to year.orEmpty())
+            }
+            val results = (tmdb(apiKey, language, "search/$kind", parameters)
+                ?.get("results") as? JsonArray)
+                .orEmpty()
+                .mapNotNull { it as? JsonObject }
+            fun sameName(item: JsonObject) = listOf("title", "name", "original_title", "original_name")
+                .any { key -> item.text(key)?.nameKey() == query.nameKey() }
+            fun sameTime(item: JsonObject): Boolean {
+                val found = item.year()?.toIntOrNull() ?: return false
+                return wantedYear != null && kotlin.math.abs(found - wantedYear) <= 1
+            }
+            // A picture of the wrong film is worse than none: an unknown name needs a matching year.
+            val fitting = results.filter { item ->
+                withYear || sameTime(item) || wantedYear == null || series && sameName(item)
+            }
+            return fitting.sortedByDescending { item ->
+                (if (sameName(item)) 2 else 0) + (if (item.text("backdrop_path") != null) 1 else 0)
+            }.firstOrNull()
+        }
+
+        val names = listOfNotNull(name, originalName).filter { it.isNotBlank() }.distinct()
+        var best: ContentDetails? = known
+        for (query in names) {
+            for (withYear in if (wantedYear != null) listOf(true, false) else listOf(false)) {
+                val found = search(query, withYear)?.toDetails() ?: continue
+                if (best == null) best = found
+                if (found.backdrop != null) return@withContext found
+            }
+        }
+        best
+    }
+
+    /** Names, plots and stills of one season, by episode number. */
+    suspend fun seasonEpisodes(
+        apiKey: String,
+        language: String,
+        tmdbId: Int,
+        season: Int,
+    ): Map<Int, ContentEpisode>? = withContext(Dispatchers.IO) {
+        val root = tmdb(apiKey, language, "tv/$tmdbId/season/$season") ?: return@withContext null
+        (root["episodes"] as? JsonArray).orEmpty().mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            val number = item.text("episode_number")?.toIntOrNull() ?: return@mapNotNull null
+            number to ContentEpisode(
+                id = item.text("id").orEmpty(),
+                season = season,
+                number = number,
+                title = item.text("name").orEmpty(),
+                extension = "",
+                plot = item.text("overview"),
+                image = item.text("still_path")?.let { TMDB_STILL + it },
+                minutes = item.text("runtime")?.toIntOrNull()?.takeIf { it > 0 },
+            )
+        }.toMap()
+    }
+
+    private fun tmdb(
+        apiKey: String,
+        language: String,
+        path: String,
+        parameters: List<Pair<String, String>> = emptyList(),
+    ): JsonObject? {
+        val url = "https://api.themoviedb.org/3/$path".toHttpUrlOrNull()!!
+            .newBuilder()
+            .addQueryParameter("language", language)
+            .apply {
+                parameters.forEach { (name, value) -> addQueryParameter(name, value) }
+                if (apiKey.length < 64) addQueryParameter("api_key", apiKey)
+            }
+            .build()
+        return getObject(publicClient, url.toString(), apiKey.takeIf { it.length >= 64 })
     }
 
     suspend fun details(playlistUrl: String, id: String): ContentDetails? =
@@ -275,6 +348,8 @@ class DiscoverRepository @Inject constructor(
             val root = getObject(providerClient, url) ?: return@withContext null
             val info = root["info"] as? JsonObject ?: JsonObject(emptyMap())
             ContentDetails(
+                tmdbId = info.text("tmdb_id", "tmdb")?.toIntOrNull()?.takeIf { it > 0 },
+                originalName = info.text("o_name", "original_name"),
                 plot = info.text("plot", "description"),
                 genre = info.text("genre"),
                 rating = info.rating(),
@@ -354,7 +429,7 @@ class DiscoverRepository @Inject constructor(
             .addPathSegments("v1/forecast")
             .addQueryParameter("latitude", place.latitude.toString())
             .addQueryParameter("longitude", place.longitude.toString())
-            .addQueryParameter("current", "temperature_2m,weather_code")
+            .addQueryParameter("current", "temperature_2m,weather_code,is_day")
             .addQueryParameter(
                 "daily",
                 "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
@@ -375,6 +450,7 @@ class DiscoverRepository @Inject constructor(
             city = place.city,
             temperature = current.text("temperature_2m").rounded() ?: return@withContext null,
             code = current.text("weather_code")?.toIntOrNull() ?: 0,
+            daylight = current.text("is_day")?.toDoubleOrNull() != 0.0,
             days = column("time").mapIndexedNotNull { index, date ->
                 WeatherDay(
                     date = date,
@@ -433,6 +509,7 @@ class DiscoverRepository @Inject constructor(
         const val FALLBACK_CITY = "Senador Canedo"
         private val FALLBACK_PLACE = Place(FALLBACK_CITY, -16.7084, -49.0914)
         private const val TMDB_IMAGE = "https://image.tmdb.org/t/p/original"
+        private const val TMDB_STILL = "https://image.tmdb.org/t/p/w300"
         private const val LATEST_LIMIT = 160
     }
 }
@@ -443,6 +520,12 @@ private fun JsonObject.text(vararg keys: String): String? = keys.firstNotNullOfO
         ?.trim()
         ?.takeIf { it.isNotEmpty() && it != "null" }
 }
+
+/** Ignores accents, case and punctuation when two names are compared. */
+private fun String.nameKey(): String =
+    java.text.Normalizer.normalize(this, java.text.Normalizer.Form.NFD)
+        .filter { it.isLetterOrDigit() }
+        .lowercase(java.util.Locale.ROOT)
 
 /** Xtream guides carry their titles in Base64, though a few servers send them plain. */
 private fun String.decodedText(): String = runCatching {
@@ -472,6 +555,11 @@ private val YEAR = Regex("(19|20)\\d{2}")
 
 private fun String?.rounded(): Int? = this?.toDoubleOrNull()?.let { Math.round(it).toInt() }
 
+private fun String.clockSeconds(): Int? = split(':')
+    .map { it.trim().toIntOrNull() ?: return null }
+    .takeIf { it.size == 3 }
+    ?.let { (hours, minutes, seconds) -> hours * 3600 + minutes * 60 + seconds }
+
 private fun JsonElement?.episodes(): List<ContentEpisode> {
     val seasons: List<Pair<Int?, JsonElement>> = when (this) {
         is JsonObject -> entries.map { it.key.toIntOrNull() to it.value }
@@ -491,6 +579,10 @@ private fun JsonElement?.episodes(): List<ContentEpisode> {
                 extension = item.text("container_extension") ?: "mp4",
                 plot = info.text("plot", "overview"),
                 image = info.image("movie_image"),
+                minutes = (
+                    info.text("duration_secs")?.toDoubleOrNull()?.toInt()
+                        ?: info.text("duration")?.clockSeconds()
+                    )?.let { (it + 30) / 60 }?.takeIf { it > 0 },
             )
         }
     }.sortedWith(compareBy({ it.season }, { it.number }))

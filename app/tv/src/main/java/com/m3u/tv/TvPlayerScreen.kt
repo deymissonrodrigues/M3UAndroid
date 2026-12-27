@@ -42,7 +42,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.runtime.Composable
@@ -66,10 +69,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -96,6 +102,11 @@ import kotlinx.coroutines.delay
 
 private const val CONTROLS_TIMEOUT = 5_000L
 private const val SEEK_STEP = 10_000L
+private const val SCRUB_COMMIT = 600L
+private const val SCRUB_LINGER = 1_400L
+
+/** Holding the arrow repeats about twenty times a second; one jump in four keeps it readable. */
+private const val SCRUB_EVERY = 4
 private const val STARTUP_BUFFER = 2_500L
 
 /** Automatic keeps the film's own proportions, whatever the size of the TV. */
@@ -127,6 +138,9 @@ fun TvPlayerScreen(
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
+    var pending by remember(sourceKey) { mutableStateOf<Long?>(null) }
+    var scrubbing by remember(sourceKey) { mutableStateOf(false) }
+    var onZapButton by remember { mutableStateOf(false) }
     var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
     var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
     var loaded by remember(sourceKey) { mutableIntStateOf(0) }
@@ -142,6 +156,7 @@ fun TvPlayerScreen(
         (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_BUFFERING)
     val screenRequester = remember { FocusRequester() }
     val playRequester = remember { FocusRequester() }
+    val timelineRequester = remember { FocusRequester() }
     val view = LocalView.current
 
     fun touch() {
@@ -149,12 +164,20 @@ fun TvPlayerScreen(
         interaction++
     }
 
+    /** Only moves the marker. The film jumps once, when the person stops pressing. */
     fun seek(step: Long) {
         val current = player ?: return
-        if (!current.isCurrentMediaItemSeekable) return
-        val target = (current.currentPosition + step).coerceAtLeast(0L)
-        current.seekTo(if (current.duration > 0) target.coerceAtMost(current.duration - 1_000) else target)
-        position = current.currentPosition
+        if (live || !current.isCurrentMediaItemSeekable) return
+        val total = current.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        duration = total ?: 0L
+        val target = ((pending ?: current.currentPosition) + step).coerceAtLeast(0L)
+        pending = if (total != null) target.coerceAtMost((total - 1_000).coerceAtLeast(0L)) else target
+        scrubbing = true
+        interaction++
+    }
+
+    fun scrub(direction: Int, repeats: Int) {
+        if (repeats % SCRUB_EVERY == 0) seek(direction * scrubStep(repeats))
     }
 
     DisposableEffect(view) {
@@ -182,10 +205,16 @@ fun TvPlayerScreen(
         onDispose { player?.removeListener(listener) }
     }
     // Hidden controls hand the focus back to the picture, which keeps every remote key useful.
-    LaunchedEffect(controls) {
+    LaunchedEffect(controls, failed) {
+        // Changing channel from its own button keeps the focus there for the next press.
+        if (controls && onZapButton) return@LaunchedEffect
         repeat(8) {
             withFrameNanos { }
-            val target = if (controls) playRequester else screenRequester
+            val target = when {
+                !controls -> screenRequester
+                live || failed -> playRequester
+                else -> timelineRequester
+            }
             if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
@@ -195,8 +224,21 @@ fun TvPlayerScreen(
             controls = false
         }
     }
-    LaunchedEffect(player, controls) {
-        while (controls && player != null) {
+    LaunchedEffect(pending) {
+        val target = pending ?: return@LaunchedEffect
+        delay(SCRUB_COMMIT)
+        player?.seekTo(target)
+        position = target
+        pending = null
+    }
+    LaunchedEffect(scrubbing, pending) {
+        if (scrubbing && pending == null) {
+            delay(SCRUB_LINGER)
+            scrubbing = false
+        }
+    }
+    LaunchedEffect(player, controls, scrubbing) {
+        while ((controls || scrubbing) && player != null) {
             position = player.currentPosition
             duration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
             delay(500)
@@ -227,12 +269,13 @@ fun TvPlayerScreen(
                 if (event.type != KeyEventType.KeyDown) {
                     return@onPreviewKeyEvent false
                 }
+                val repeats = event.nativeKeyEvent.repeatCount
                 when (event.key) {
                     Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
                         onPlayPause(); touch(); return@onPreviewKeyEvent true
                     }
-                    Key.MediaFastForward -> { seek(SEEK_STEP); touch(); return@onPreviewKeyEvent true }
-                    Key.MediaRewind -> { seek(-SEEK_STEP); touch(); return@onPreviewKeyEvent true }
+                    Key.MediaFastForward -> { scrub(1, repeats); return@onPreviewKeyEvent true }
+                    Key.MediaRewind -> { scrub(-1, repeats); return@onPreviewKeyEvent true }
                     Key.ChannelUp -> { onZap(1); return@onPreviewKeyEvent true }
                     Key.ChannelDown -> { onZap(-1); return@onPreviewKeyEvent true }
                     else -> Unit
@@ -244,8 +287,8 @@ fun TvPlayerScreen(
                 when (event.key) {
                     Key.DirectionUp -> { if (live) onZap(1) else touch(); true }
                     Key.DirectionDown -> { if (live) onZap(-1) else touch(); true }
-                    Key.DirectionLeft -> { if (!live) seek(-SEEK_STEP); touch(); true }
-                    Key.DirectionRight -> { if (!live) seek(SEEK_STEP); touch(); true }
+                    Key.DirectionLeft -> { if (live) touch() else scrub(-1, repeats); true }
+                    Key.DirectionRight -> { if (live) touch() else scrub(1, repeats); true }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { touch(); true }
                     else -> false
                 }
@@ -313,6 +356,23 @@ fun TvPlayerScreen(
                 )
             }
         }
+        // Skipping never opens the buttons, so the arrows go on skipping.
+        if (scrubbing && !controls && !live) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.86f),
+                        )
+                    )
+                    .padding(start = 48.dp, end = 48.dp, top = 56.dp, bottom = 36.dp)
+            ) {
+                TvProgress(pending ?: position, duration, active = true)
+            }
+        }
         AnimatedVisibility(
             visible = controls,
             enter = fadeIn(),
@@ -356,7 +416,16 @@ fun TvPlayerScreen(
                     maxLines = 1,
                 )
                 if (live && guide != null) TvGuide(guide.take(2))
-                if (!live && duration > 0) TvProgress(position, duration)
+                if (!live) {
+                    TvTimeline(
+                        position = pending ?: position,
+                        duration = duration,
+                        focusRequester = timelineRequester,
+                        below = playRequester,
+                        onScrub = ::scrub,
+                        onClick = onPlayPause,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -365,6 +434,21 @@ fun TvPlayerScreen(
                         .padding(vertical = 6.dp, horizontal = 4.dp)
                         .focusGroup()
                 ) {
+                    val place = playback.queue.indexOfFirst { it.key == playback.title.key }
+                    val neighbours = live && place >= 0 && playback.queue.size > 1
+                    fun neighbour(step: Int) =
+                        playback.queue[(place + step).mod(playback.queue.size)].name
+                    if (neighbours) {
+                        TvActionButton(
+                            text = stringResource(string.ui_action_previous_channel),
+                            supportingText = neighbour(-1),
+                            icon = Icons.Rounded.SkipPrevious,
+                            onClick = { onZap(-1) },
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .onFocusChanged { onZapButton = it.hasFocus },
+                        )
+                    }
                     if (!live) {
                         TvIconActionButton(
                             icon = Icons.Rounded.Replay10,
@@ -392,6 +476,17 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.Forward10,
                             contentDescription = stringResource(string.tv_player_forward),
                             onClick = { seek(SEEK_STEP) },
+                        )
+                    }
+                    if (neighbours) {
+                        TvActionButton(
+                            text = stringResource(string.ui_action_next_channel),
+                            supportingText = neighbour(1),
+                            icon = Icons.Rounded.SkipNext,
+                            onClick = { onZap(1) },
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .onFocusChanged { onZapButton = it.hasFocus },
                         )
                     }
                     TvIconActionButton(
@@ -551,8 +646,53 @@ private fun failureText(error: PlaybackException): String {
     }
 }
 
+/** One press is ten seconds; holding goes from half a minute up to two minutes a jump. */
+internal fun scrubStep(repeats: Int): Long = when {
+    repeats == 0 -> SEEK_STEP
+    repeats < 24 -> 30_000L
+    repeats < 56 -> 60_000L
+    else -> 120_000L
+}
+
+/** The film's own bar, which takes the focus: sideways moves through it, OK pauses. */
 @Composable
-private fun TvProgress(position: Long, duration: Long) {
+private fun TvTimeline(
+    position: Long,
+    duration: Long,
+    focusRequester: FocusRequester,
+    below: FocusRequester,
+    onScrub: (Int, Int) -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    TvFocusTarget(
+        onClick = onClick,
+        onLongClick = null,
+        label = stringResource(string.tv_player_timeline),
+        focusRequester = focusRequester,
+        onFocusChange = { focused = it },
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusProperties { down = below }
+            .onPreviewKeyEvent { event ->
+                val direction = when (event.key) {
+                    Key.DirectionLeft -> -1
+                    Key.DirectionRight -> 1
+                    else -> return@onPreviewKeyEvent false
+                }
+                if (event.type == KeyEventType.KeyDown) {
+                    onScrub(direction, event.nativeKeyEvent.repeatCount)
+                }
+                true
+            },
+    ) {
+        TvProgress(position, duration, active = focused)
+    }
+}
+
+@Composable
+private fun TvProgress(position: Long, duration: Long, active: Boolean) {
+    val played = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Row(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -561,16 +701,32 @@ private fun TvProgress(position: Long, duration: Long) {
         Box(
             Modifier
                 .weight(1f)
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = 0.26f))
+                .height(24.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth((position.toFloat() / duration).coerceIn(0f, 1f))
-                    .background(TvColors.Focus)
-            )
+                    .fillMaxWidth()
+                    .height(if (active) 10.dp else 6.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.White.copy(alpha = 0.26f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(played)
+                        .background(TvColors.Focus)
+                )
+            }
+            if (active) {
+                Box(
+                    Modifier
+                        .align(BiasAlignment(played * 2 - 1, 0f))
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                )
+            }
         }
         TvTime(duration)
     }

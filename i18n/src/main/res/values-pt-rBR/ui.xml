@@ -136,7 +136,7 @@
     <string name="tv_rain">Chuva %1$d%%</string>
     <string name="tv_today">Hoje</string>
     <string name="tv_weather_clear">Céu limpo</string>
-    <string name="tv_weather_clouds">Sol entre nuvens</string>
+    <string name="tv_weather_clouds">Parcialmente nublado</string>
     <string name="tv_weather_overcast">Nublado</string>
     <string name="tv_weather_fog">Neblina</string>
     <string name="tv_weather_rain">Chuva</string>
@@ -198,7 +198,6 @@
     <string name="tv_settings_credits_tmdb">Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Dados de streaming: JustWatch.</string>
     <string name="tv_settings_tmdb">Chave do TMDB (opcional): cole e confirme</string>
     <string name="tv_settings_tmdb_saved">Chave do TMDB salva. Cole outra para trocar</string>
-    <string name="tv_nav_adults">Adultos</string>
     <string name="tv_sync_checking">Procurando novidades</string>
     <string name="tv_sync_connecting">Conectando ao servidor</string>
     <string name="tv_sync_channels">Baixando canais</string>
@@ -235,4 +234,6 @@
     <string name="tv_player_close">Fechar</string>
     <string name="tv_row_chart_series">Top 10 séries · %1$s</string>
     <string name="tv_row_chart_movies">Top 10 filmes · %1$s</string>
+    <string name="tv_minutes">%1$d min</string>
+    <string name="tv_player_timeline">Barra do vídeo: use as setas para os lados</string>
 </resources>
