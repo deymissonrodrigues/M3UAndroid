@@ -16,12 +16,8 @@ android {
         applicationId = "com.m3u.tv"
         minSdk = 26
         targetSdk = 33
-        versionCode = 3
-        versionName = "2.0.0"
-
-        // Optional: enables the TMDB trends row. Comes from a repository secret, never from code.
-        val tmdbApiKey = providers.environmentVariable("TMDB_API_KEY").orElse("").get().trim()
-        buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
+        versionCode = 4
+        versionName = "2.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["m3uMockServerUrl"] = m3uMockServerUrl.get()

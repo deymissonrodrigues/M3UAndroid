@@ -223,6 +223,7 @@ fun App(
                                 onAddList = { addingList = true },
                                 onRemoveLists = libraryViewModel::removeLists,
                                 onExtensions = { showExtensions = true },
+                                onTmdbKey = libraryViewModel::saveTmdbKey,
                             )
                         }
                     }
@@ -276,6 +277,7 @@ private fun BrowseDestination(
     onAddList: () -> Unit,
     onRemoveLists: () -> Unit,
     onExtensions: () -> Unit,
+    onTmdbKey: (String) -> Unit,
 ) {
     when (destination) {
         TvDestination.Home -> TvHomeScreen(
@@ -329,6 +331,7 @@ private fun BrowseDestination(
             onAddList = onAddList,
             onRemoveLists = onRemoveLists,
             onExtensions = onExtensions,
+            onTmdbKey = onTmdbKey,
         )
     }
 }

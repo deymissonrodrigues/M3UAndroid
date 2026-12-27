@@ -67,6 +67,7 @@ data class TvLibraryState(
     val weather: WeatherReport? = null,
     val weatherFixed: Boolean = false,
     val refreshing: Boolean = false,
+    val tmdbEnabled: Boolean = false,
 ) {
     val favorites: List<TvTitle>
         get() = (live + movies + series).filter { title ->
@@ -99,7 +100,10 @@ class TvLibraryViewModel @Inject constructor(
     private val workManager get() = WorkManager.getInstance(context)
 
     private val _state = MutableStateFlow(
-        TvLibraryState(weatherFixed = preferences.getBoolean(KEY_WEATHER_FIXED, false))
+        TvLibraryState(
+            weatherFixed = preferences.getBoolean(KEY_WEATHER_FIXED, false),
+            tmdbEnabled = !preferences.getString(KEY_TMDB, null).isNullOrBlank(),
+        )
     )
     val state: StateFlow<TvLibraryState> = _state.asStateFlow()
 
@@ -310,14 +314,23 @@ class TvLibraryViewModel @Inject constructor(
     }
 
     private fun loadTrending() {
-        if (BuildConfig.TMDB_API_KEY.isBlank()) return
+        val key = preferences.getString(KEY_TMDB, null).orEmpty()
+        if (key.isBlank()) return
         viewModelScope.launch {
             trendingEntries = discoverRepository.trending(
-                apiKey = BuildConfig.TMDB_API_KEY,
+                apiKey = key,
                 language = Locale.getDefault().toLanguageTag(),
             )
             if (trendingEntries.isNotEmpty()) arrangeHome()
         }
+    }
+
+    /** The key lives only on this TV: an APK anyone can download must not carry it. */
+    fun saveTmdbKey(value: String) {
+        val key = value.trim()
+        preferences.edit { putString(KEY_TMDB, key) }
+        _state.update { it.copy(tmdbEnabled = key.isNotBlank()) }
+        loadTrending()
     }
 
     private fun startWeather() {
@@ -607,6 +620,7 @@ class TvLibraryViewModel @Inject constructor(
         const val KEY_WEATHER_FIXED = "weather-fixed"
         const val KEY_LAST_REFRESH = "last-refresh"
         const val KEY_RECENT = "recent"
+        const val KEY_TMDB = "tmdb-key"
         const val KEY_EPISODE = "episode:"
         const val ROW_LIMIT = 40
         const val MAX_MEASURED = 5

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: tv-apk-${{ github.ref }}
@@ -33,8 +33,6 @@ jobs:
           path: ~/.android/debug.keystore
           key: tv-debug-keystore-v1
       - name: Compilar, testar e gerar APK
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           set -o pipefail
           if ! ./gradlew :i18n:testDebugUnitTest :app:tv:testDebugUnitTest :app:tv:assembleRelease --continue 2>&1 | tee build.log; then
@@ -48,3 +46,10 @@ jobs:
           name: apk-tv
           if-no-files-found: error
           path: app/tv/build/outputs/published-apk/release/*.apk
+      - name: Publicar o link direto para a TV
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/tv/build/outputs/published-apk/release/*.apk tv.apk
+          gh release view tv > /dev/null 2>&1 || gh release create tv --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "App de TV" --notes "Versão pessoal para Android TV, baseada no M3UAndroid (GPL-3.0). Não contém listas, senhas nem chaves."
+          gh release upload tv tv.apk --clobber --repo "$GITHUB_REPOSITORY"

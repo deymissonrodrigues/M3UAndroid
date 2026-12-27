@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Add
@@ -897,7 +899,9 @@ fun TvSettingsScreen(
     onAddList: () -> Unit,
     onRemoveLists: () -> Unit,
     onExtensions: () -> Unit,
+    onTmdbKey: (String) -> Unit,
 ) {
+    var tmdbKey by remember { mutableStateOf("") }
     val requester = remember { FocusRequester() }
     var confirming by remember { mutableStateOf(false) }
     RequestInitialFocus(takeFocus, requester)
@@ -911,6 +915,7 @@ fun TvSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 48.dp, vertical = 12.dp)
             .focusGroup()
     ) {
@@ -951,12 +956,26 @@ fun TvSettingsScreen(
             icon = Icons.Rounded.Extension,
             onClick = onExtensions,
         )
+        TvInput(
+            value = tmdbKey,
+            onValueChange = { tmdbKey = it },
+            label = stringResource(
+                if (state.tmdbEnabled) string.tv_settings_tmdb_saved else string.tv_settings_tmdb
+            ),
+            secret = true,
+            imeAction = ImeAction.Done,
+            onDone = {
+                if (tmdbKey.isNotBlank()) onTmdbKey(tmdbKey)
+                tmdbKey = ""
+            },
+            modifier = Modifier.widthIn(max = 560.dp),
+        )
         Column(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.padding(top = 12.dp),
         ) {
             TvMeta(stringResource(string.tv_settings_credits), TvColors.TextMuted)
-            if (BuildConfig.TMDB_API_KEY.isNotBlank()) {
+            if (state.tmdbEnabled) {
                 TvMeta(stringResource(string.tv_settings_credits_tmdb), TvColors.TextMuted)
             }
             TvMeta("M3UAndroid ${BuildConfig.VERSION_NAME} · oxyroid/M3UAndroid (GPL-3.0)", TvColors.TextMuted)
