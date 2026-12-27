@@ -697,7 +697,7 @@ class PlayerManagerImpl @Inject constructor(
         }
 
     private val defaultUserAgent: String by lazy {
-        androidx.media3.common.util.Util.getUserAgent(context, "M3UAndroid")
+        PlaybackMeter.ownAgent(context)
     }
 
     private val renderersFactory: RenderersFactory by lazy {

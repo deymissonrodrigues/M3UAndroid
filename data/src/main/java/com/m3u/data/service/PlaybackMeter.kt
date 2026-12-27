@@ -20,6 +20,10 @@ object PlaybackMeter : TransferListener {
     @Volatile
     var userAgent: String? = null
 
+    /** The name the player uses when nothing else was chosen. */
+    fun ownAgent(context: android.content.Context): String =
+        androidx.media3.common.util.Util.getUserAgent(context, "M3UAndroid")
+
     override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
     override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
         address = dataSpec.uri.toString()

@@ -979,7 +979,7 @@ class TvLibraryViewModel @Inject constructor(
                 // Another part of the film each time, so no answer comes from a warm cache.
                 val sample = discoverRepository.speed(
                     url = address,
-                    userAgent = line.agent ?: OWN_AGENT,
+                    userAgent = line.agent ?: PlaybackMeter.ownAgent(context),
                     offset = (index + 1) * 40_000_000L,
                     millis = 4_500,
                 )
@@ -1520,7 +1520,6 @@ class TvLibraryViewModel @Inject constructor(
     private companion object {
         const val APP_BASE = "https://github.com/deymissonrodrigues/M3UAndroid/releases/download/tv/"
         const val KEY_AGENT = "player-agent"
-        const val OWN_AGENT = "M3UAndroid"
         const val INTERNET_TEST = "https://speed.cloudflare.com/__down?bytes=100000000"
         const val BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
