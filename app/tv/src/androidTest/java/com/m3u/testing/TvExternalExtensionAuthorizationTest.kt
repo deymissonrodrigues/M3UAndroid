@@ -47,7 +47,7 @@ class TvExternalExtensionAuthorizationTest {
     @Test
     fun authorizationFocusesCancelBeforeTheApprovalAfterPermissionDetails() {
         ActivityScenario.launch(MainActivity::class.java).use {
-            val home = context.getString(string.tv_home_title)
+            val home = context.getString(string.tv_nav_home)
             val settings = context.getString(string.tv_settings_title)
             val externalExtensions =
                 context.getString(string.feat_setting_external_extensions)

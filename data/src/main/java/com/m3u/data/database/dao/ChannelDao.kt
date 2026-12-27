@@ -174,8 +174,16 @@ interface ChannelDao {
             .toTypedArray()
         if (bases.isEmpty()) return
         upsertMetadataBases(*bases)
-        bases.forEach { base ->
-            recomputeEffectiveMetadata(base.playlistUrl, base.channelReference)
+        // Without an overlay the inserted row already holds its effective metadata. Recomputing
+        // every row costs a playlist scan each, which stalls imports of large catalogues.
+        bases.groupBy(ChannelMetadataBase::playlistUrl).forEach { (playlistUrl, group) ->
+            val overlaid = getOverlaidReferences(playlistUrl).toHashSet()
+            if (overlaid.isEmpty()) return@forEach
+            group.forEach { base ->
+                if (base.channelReference in overlaid) {
+                    recomputeEffectiveMetadata(base.playlistUrl, base.channelReference)
+                }
+            }
         }
     }
 
@@ -299,6 +307,17 @@ interface ChannelDao {
 
     @Query("SELECT DISTINCT relation_id FROM streams WHERE playlist_url = :playlistUrl AND relation_id IS NOT NULL")
     fun observeRelationIdsByPlaylistUrl(playlistUrl: String): Flow<List<String>>
+
+    @Query("SELECT COALESCE(MAX(id), 0) FROM streams")
+    fun observeRevision(): Flow<Int>
+
+    @Query(
+        """
+        SELECT DISTINCT channel_reference FROM extension_channel_metadata_overlays
+        WHERE playlist_url = :playlistUrl
+        """
+    )
+    suspend fun getOverlaidReferences(playlistUrl: String): List<String>
 
     @Query("SELECT * FROM streams WHERE hidden = 0")
     fun observeAllUnhidden(): Flow<List<Channel>>

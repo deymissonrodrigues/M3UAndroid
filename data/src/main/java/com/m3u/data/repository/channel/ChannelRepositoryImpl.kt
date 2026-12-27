@@ -135,6 +135,9 @@ internal class ChannelRepositoryImpl @Inject constructor(
         )
             .catch { emit(emptyList()) }
 
+    override fun observeRevision(): Flow<Int> = channelDao.observeRevision()
+        .catch { emit(0) }
+
     override fun observeAllFavorite(): Flow<List<Channel>> = channelDao.observeAllFavorite()
         .catch { emit(emptyList()) }
 

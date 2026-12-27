@@ -33,6 +33,7 @@
     <application
         android:name=".M3UApplication"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:banner="@mipmap/ic_launcher"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

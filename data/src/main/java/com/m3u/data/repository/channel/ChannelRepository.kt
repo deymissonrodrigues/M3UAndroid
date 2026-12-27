@@ -36,6 +36,8 @@ interface ChannelRepository {
     suspend fun getPlayedRecently(): Channel?
     fun observePlayedRecently(): Flow<Channel?>
     fun observeAllUnseenFavorites(limit: Duration): Flow<List<Channel>>
+    /** Changes whenever channels are inserted, including re-imports that keep the same count. */
+    fun observeRevision(): Flow<Int>
     fun observeAllFavorite(): Flow<List<Channel>>
     fun pagingAllFavorite(sort: Sort): PagingSource<Int, Channel>
     fun observeAllHidden(): Flow<List<Channel>>

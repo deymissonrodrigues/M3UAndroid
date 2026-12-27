@@ -1,0 +1,375 @@
+package com.m3u.data.repository.discover
+
+import android.content.Context
+import com.m3u.data.api.OkhttpClient
+import com.m3u.data.api.ProviderOkhttpClient
+import com.m3u.data.parser.xtream.XtreamInput
+import com.m3u.data.parser.xtream.XtreamParser
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeToSequence
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.PriorityQueue
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** A recently added movie or series, as reported by the Xtream server. */
+@Serializable
+data class LatestEntry(
+    val id: String,
+    val added: Long,
+    val rating: String? = null,
+    val plot: String? = null,
+    val genre: String? = null,
+    val year: String? = null,
+    val backdrop: String? = null,
+)
+
+data class ContentEpisode(
+    val id: String,
+    val season: Int,
+    val number: Int,
+    val title: String,
+    val extension: String,
+    val plot: String?,
+    val image: String?,
+)
+
+data class ContentDetails(
+    val plot: String? = null,
+    val genre: String? = null,
+    val rating: String? = null,
+    val year: String? = null,
+    val duration: String? = null,
+    val backdrop: String? = null,
+    val cast: String? = null,
+    val videoWidth: Int? = null,
+    val episodes: List<ContentEpisode> = emptyList(),
+)
+
+data class TrendingEntry(
+    val title: String,
+    val originalTitle: String?,
+    val year: String?,
+    val plot: String?,
+    val rating: String?,
+    val backdrop: String?,
+    val series: Boolean,
+)
+
+data class WeatherDay(
+    val date: String,
+    val min: Int,
+    val max: Int,
+    val rainChance: Int,
+)
+
+data class WeatherReport(
+    val city: String,
+    val temperature: Int,
+    val code: Int,
+    val days: List<WeatherDay>,
+)
+
+enum class AccountCheck { OK, REJECTED, UNREACHABLE }
+
+/** Read-only lookups that enrich the TV home: new arrivals, details, trends and weather. */
+@Singleton
+class DiscoverRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
+    @OkhttpClient(false) providerClient: OkHttpClient,
+    @ProviderOkhttpClient publicClient: OkHttpClient,
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        explicitNulls = false
+    }
+    private val providerClient = providerClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+    private val publicClient = publicClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun checkAccount(input: XtreamInput): AccountCheck = withContext(Dispatchers.IO) {
+        try {
+            val url = XtreamParser.createInfoUrl(input.basicUrl, input.username, input.password)
+            providerClient.newCall(request(url)).execute().use { response ->
+                if (response.code == 401 || response.code == 403) {
+                    return@withContext AccountCheck.REJECTED
+                }
+                if (!response.isSuccessful) return@withContext AccountCheck.UNREACHABLE
+                val root = json.parseToJsonElement(response.body?.string().orEmpty()) as? JsonObject
+                val user = root?.get("user_info") as? JsonObject
+                    ?: return@withContext AccountCheck.UNREACHABLE
+                if (user.text("auth") == "0") AccountCheck.REJECTED else AccountCheck.OK
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AccountCheck.UNREACHABLE
+        }
+    }
+
+    suspend fun cachedLatest(playlistUrl: String): List<LatestEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            json.decodeFromString<List<LatestEntry>>(latestFile(playlistUrl).readText())
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun isLatestStale(playlistUrl: String): Boolean = withContext(Dispatchers.IO) {
+        System.currentTimeMillis() - latestFile(playlistUrl).lastModified() > LATEST_MAX_AGE
+    }
+
+    /** Streams the whole catalogue but only ever keeps the newest entries in memory. */
+    @OptIn(ExperimentalSerializationApi::class)
+    suspend fun fetchLatest(playlistUrl: String): List<LatestEntry> = withContext(Dispatchers.IO) {
+        val input = XtreamInput.decodeFromPlaylistUrlOrNull(playlistUrl)
+            ?: return@withContext emptyList()
+        val series = input.type == XtreamInput.TYPE_SERIES
+        val url = actionUrl(input, if (series) "get_series" else "get_vod_streams")
+        val newest = PriorityQueue<LatestEntry>(compareBy { it.added })
+        providerClient.newCall(request(url)).execute().use { response ->
+            check(response.isSuccessful) { "Catalogue request failed: ${response.code}" }
+            checkNotNull(response.body).byteStream().use { stream ->
+                json.decodeToSequence<JsonObject>(stream).forEach { item ->
+                    val id = item.text(if (series) "series_id" else "stream_id") ?: return@forEach
+                    val added = item.text(if (series) "last_modified" else "added")
+                        ?.toLongOrNull() ?: 0L
+                    if (newest.size < LATEST_LIMIT || added > (newest.peek()?.added ?: 0L)) {
+                        newest += LatestEntry(
+                            id = id,
+                            added = added,
+                            rating = item.rating(),
+                            plot = item.text("plot"),
+                            genre = item.text("genre"),
+                            year = item.year(),
+                            backdrop = item.image("backdrop_path"),
+                        )
+                        if (newest.size > LATEST_LIMIT) newest.poll()
+                    }
+                }
+            }
+        }
+        newest.sortedByDescending { it.added }.also { entries ->
+            runCatching { latestFile(playlistUrl).writeText(json.encodeToString(entries)) }
+        }
+    }
+
+    suspend fun details(playlistUrl: String, id: String): ContentDetails? =
+        withContext(Dispatchers.IO) {
+            val input = XtreamInput.decodeFromPlaylistUrlOrNull(playlistUrl)
+                ?: return@withContext null
+            val series = input.type == XtreamInput.TYPE_SERIES
+            val url = if (series) {
+                actionUrl(input, "get_series_info", "series_id" to id)
+            } else {
+                actionUrl(input, "get_vod_info", "vod_id" to id)
+            }
+            val root = getObject(providerClient, url) ?: return@withContext null
+            val info = root["info"] as? JsonObject ?: JsonObject(emptyMap())
+            ContentDetails(
+                plot = info.text("plot", "description"),
+                genre = info.text("genre"),
+                rating = info.rating(),
+                year = info.year(),
+                duration = info.text("duration")?.takeUnless { it.startsWith("00:00:0") },
+                backdrop = info.image("backdrop_path"),
+                cast = info.text("cast", "actors"),
+                videoWidth = (info["video"] as? JsonObject)?.text("width")?.toIntOrNull(),
+                episodes = if (series) root["episodes"].episodes() else emptyList(),
+            )
+        }
+
+    suspend fun trending(apiKey: String, language: String): List<TrendingEntry> =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank()) return@withContext emptyList()
+            listOf("trending/all/week", "movie/now_playing", "tv/on_the_air")
+                .flatMap { path ->
+                    val url = "https://api.themoviedb.org/3/$path".toHttpUrlOrNull()!!
+                        .newBuilder()
+                        .addQueryParameter("language", language)
+                        .addQueryParameter("region", "BR")
+                        .apply { if (apiKey.length < 64) addQueryParameter("api_key", apiKey) }
+                        .build()
+                    val root = getObject(publicClient, url.toString(), apiKey.takeIf { it.length >= 64 })
+                    (root?.get("results") as? JsonArray).orEmpty().mapNotNull { element ->
+                        val item = element as? JsonObject ?: return@mapNotNull null
+                        val title = item.text("title", "name") ?: return@mapNotNull null
+                        TrendingEntry(
+                            title = title,
+                            originalTitle = item.text("original_title", "original_name"),
+                            year = item.year(),
+                            plot = item.text("overview"),
+                            rating = item.rating(),
+                            backdrop = item.text("backdrop_path")
+                                ?.let { "https://image.tmdb.org/t/p/w1280$it" },
+                            series = item.text("name") != null && item.text("title") == null,
+                        )
+                    }
+                }
+                .distinctBy { it.title to it.series }
+        }
+
+    /** Uses the approximate network location, or the given fixed place when there is one. */
+    suspend fun weather(fixed: Boolean): WeatherReport? = withContext(Dispatchers.IO) {
+        val place = (if (fixed) null else locate()) ?: FALLBACK_PLACE
+        val url = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.open-meteo.com")
+            .addPathSegments("v1/forecast")
+            .addQueryParameter("latitude", place.latitude.toString())
+            .addQueryParameter("longitude", place.longitude.toString())
+            .addQueryParameter("current", "temperature_2m,weather_code")
+            .addQueryParameter(
+                "daily",
+                "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            )
+            .addQueryParameter("forecast_days", "3")
+            .addQueryParameter("timezone", "auto")
+            .build()
+        val root = getObject(publicClient, url.toString()) ?: return@withContext null
+        val current = root["current"] as? JsonObject ?: return@withContext null
+        val daily = root["daily"] as? JsonObject
+        fun column(name: String): List<String> = (daily?.get(name) as? JsonArray)
+            .orEmpty()
+            .map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }
+        val max = column("temperature_2m_max")
+        val min = column("temperature_2m_min")
+        val rain = column("precipitation_probability_max")
+        WeatherReport(
+            city = place.city,
+            temperature = current.text("temperature_2m").rounded() ?: return@withContext null,
+            code = current.text("weather_code")?.toIntOrNull() ?: 0,
+            days = column("time").mapIndexedNotNull { index, date ->
+                WeatherDay(
+                    date = date,
+                    min = min.getOrNull(index).rounded() ?: return@mapIndexedNotNull null,
+                    max = max.getOrNull(index).rounded() ?: return@mapIndexedNotNull null,
+                    rainChance = rain.getOrNull(index).rounded() ?: 0,
+                )
+            },
+        )
+    }
+
+    private fun locate(): Place? {
+        val root = getObject(publicClient, "https://ipwho.is/?fields=success,city,latitude,longitude")
+            ?: return null
+        return Place(
+            city = root.text("city") ?: return null,
+            latitude = root.text("latitude")?.toDoubleOrNull() ?: return null,
+            longitude = root.text("longitude")?.toDoubleOrNull() ?: return null,
+        )
+    }
+
+    private fun getObject(
+        client: OkHttpClient,
+        url: String,
+        bearer: String? = null,
+    ): JsonObject? = runCatching {
+        client.newCall(request(url, bearer)).execute().use { response ->
+            if (!response.isSuccessful) return null
+            json.parseToJsonElement(response.body?.string().orEmpty()) as? JsonObject
+        }
+    }.getOrNull()
+
+    private fun request(url: String, bearer: String? = null): Request = Request.Builder()
+        .url(url)
+        .apply { bearer?.let { header("Authorization", "Bearer $it") } }
+        .build()
+
+    private fun actionUrl(
+        input: XtreamInput,
+        action: String,
+        vararg params: Pair<String, Any>,
+    ): String = XtreamParser.createInfoUrl(
+        input.basicUrl,
+        input.username,
+        input.password,
+        "action" to action,
+        *params,
+    )
+
+    private fun latestFile(playlistUrl: String): File =
+        File(context.cacheDir, "tv-latest-${playlistUrl.hashCode().toUInt()}.json")
+
+    private data class Place(val city: String, val latitude: Double, val longitude: Double)
+
+    companion object {
+        const val FALLBACK_CITY = "Senador Canedo"
+        private val FALLBACK_PLACE = Place(FALLBACK_CITY, -16.7084, -49.0914)
+        private const val LATEST_LIMIT = 160
+        private val LATEST_MAX_AGE = TimeUnit.HOURS.toMillis(3)
+    }
+}
+
+private fun JsonObject.text(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+    (this[key] as? JsonPrimitive)
+        ?.contentOrNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it != "null" }
+}
+
+private fun JsonObject.image(key: String): String? = when (val value = this[key]) {
+    is JsonArray -> value.firstNotNullOfOrNull { element ->
+        (element as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("http") }
+    }
+    is JsonPrimitive -> value.contentOrNull?.takeIf { it.startsWith("http") }
+    else -> null
+}
+
+private fun JsonObject.rating(): String? = text("rating", "vote_average")
+    ?.replace(',', '.')
+    ?.toDoubleOrNull()
+    ?.takeIf { it > 0.0 && it <= 10.0 }
+    ?.let { "%.1f".format(java.util.Locale.ROOT, it) }
+
+private fun JsonObject.year(): String? =
+    text("releasedate", "releaseDate", "release_date", "first_air_date", "year")
+        ?.let { YEAR.find(it)?.value }
+
+private val YEAR = Regex("(19|20)\\d{2}")
+
+private fun String?.rounded(): Int? = this?.toDoubleOrNull()?.let { Math.round(it).toInt() }
+
+private fun JsonElement?.episodes(): List<ContentEpisode> {
+    val seasons: List<Pair<Int?, JsonElement>> = when (this) {
+        is JsonObject -> entries.map { it.key.toIntOrNull() to it.value }
+        is JsonArray -> map { null to it }
+        else -> return emptyList()
+    }
+    return seasons.flatMap { (season, value) ->
+        val items = if (value is JsonArray) value else listOf(value)
+        items.mapIndexedNotNull { index, element ->
+            val item = element as? JsonObject ?: return@mapIndexedNotNull null
+            val info = item["info"] as? JsonObject ?: JsonObject(emptyMap())
+            ContentEpisode(
+                id = item.text("id") ?: return@mapIndexedNotNull null,
+                season = item.text("season")?.toIntOrNull() ?: season ?: 1,
+                number = item.text("episode_num")?.toIntOrNull() ?: (index + 1),
+                title = item.text("title").orEmpty(),
+                extension = item.text("container_extension") ?: "mp4",
+                plot = info.text("plot", "overview"),
+                image = info.image("movie_image"),
+            )
+        }
+    }.sortedWith(compareBy({ it.season }, { it.number }))
+}

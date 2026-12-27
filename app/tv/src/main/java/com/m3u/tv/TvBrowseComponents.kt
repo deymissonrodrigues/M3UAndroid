@@ -1,0 +1,586 @@
+package com.m3u.tv
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Thunderstorm
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbCloudy
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import com.m3u.data.repository.discover.WeatherReport
+import com.m3u.i18n.R.string
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+/** Remembers which card had focus on each screen, so returning lands on the same place. */
+@Stable
+class TvFocusMemory {
+    private val keys = mutableMapOf<String, String>()
+    fun save(screen: String, key: String) { keys[screen] = key }
+    fun get(screen: String): String? = keys[screen]
+}
+
+@Composable
+fun RequestInitialFocus(ready: Boolean, target: FocusRequester, fallback: FocusRequester? = null) {
+    LaunchedEffect(ready) {
+        if (!ready) return@LaunchedEffect
+        repeat(12) {
+            withFrameNanos { }
+            if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+        fallback?.let { runCatching { it.requestFocus() } }
+    }
+}
+
+@Composable
+fun TvTopBar(
+    selected: TvDestination,
+    weather: WeatherReport?,
+    focusRequester: FocusRequester,
+    onSelect: (TvDestination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(72.dp)
+            .padding(start = 40.dp, end = 48.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f)
+                .focusRestorer(focusRequester)
+                .focusGroup()
+        ) {
+            TvDestination.entries.forEach { destination ->
+                TvTab(
+                    destination = destination,
+                    selected = destination == selected,
+                    focusRequester = focusRequester.takeIf { destination == selected },
+                    onClick = { onSelect(destination) },
+                )
+            }
+        }
+        TvClock(weather)
+    }
+}
+
+@Composable
+private fun TvTab(
+    destination: TvDestination,
+    selected: Boolean,
+    focusRequester: FocusRequester?,
+    onClick: () -> Unit,
+) {
+    val label = destination.label()
+    val iconOnly = destination == TvDestination.Search || destination == TvDestination.Settings
+    var focused by remember { mutableStateOf(false) }
+    TvPlainFocus(
+        onClick = onClick,
+        focusRequester = focusRequester,
+        onFocusChange = { focused = it },
+        label = label,
+        role = Role.Tab,
+        selected = selected,
+        shape = RoundedCornerShape(20.dp),
+        background = when {
+            focused -> TvColors.Focus
+            selected -> Color.White.copy(alpha = 0.14f)
+            else -> Color.Transparent
+        },
+        modifier = Modifier.height(40.dp),
+    ) {
+        val color = when {
+            focused -> TvColors.OnFocus
+            selected -> TvColors.TextPrimary
+            else -> TvColors.TextSecondary
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = if (iconOnly) 10.dp else 15.dp)
+        ) {
+            if (iconOnly) {
+                Icon(destination.icon, null, tint = color, modifier = Modifier.size(20.dp))
+            } else {
+                Text(
+                    text = label,
+                    color = color,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TvDestination.label(): String = stringResource(
+    when (this) {
+        TvDestination.Home -> string.tv_nav_home
+        TvDestination.Live -> string.tv_nav_live
+        TvDestination.Movies -> string.tv_nav_movies
+        TvDestination.Series -> string.tv_nav_series
+        TvDestination.Favorites -> string.tv_nav_favorites
+        TvDestination.Search -> string.tv_nav_search
+        TvDestination.Settings -> string.tv_nav_settings
+    }
+)
+
+/** A focus target whose colours are decided by the caller, for tabs and list rows. */
+@Composable
+fun TvPlainFocus(
+    onClick: () -> Unit,
+    label: String,
+    background: Color,
+    shape: RoundedCornerShape,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    role: Role = Role.Button,
+    selected: Boolean = false,
+    onFocusChange: (Boolean) -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    TvFocusTarget(
+        onClick = onClick,
+        onLongClick = null,
+        label = label,
+        role = role,
+        selected = selected,
+        focusRequester = focusRequester,
+        onFocusChange = onFocusChange,
+        modifier = modifier
+            .clip(shape)
+            .background(background),
+        content = content,
+    )
+}
+
+@Composable
+private fun TvClock(weather: WeatherReport?) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(60_000L - now % 60_000L)
+        }
+    }
+    val locale = Locale.getDefault()
+    val time = remember(now, locale) { SimpleDateFormat("HH:mm", locale).format(Date(now)) }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (weather != null) {
+            Icon(
+                imageVector = weatherIcon(weather.code),
+                contentDescription = weatherLabel(weather.code),
+                tint = weatherTint(weather.code),
+                modifier = Modifier.size(24.dp)
+            )
+            Column {
+                Text(
+                    text = "${weather.temperature}°  ${weather.city}",
+                    color = TvColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = TvFonts.Body,
+                    maxLines = 1,
+                )
+                weather.days.firstOrNull()?.let { today ->
+                    Text(
+                        text = "${today.max}° / ${today.min}°  " +
+                            stringResource(string.tv_rain, today.rainChance),
+                        color = TvColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = TvFonts.Body,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Text(
+            text = time,
+            color = TvColors.TextPrimary,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = TvFonts.Body,
+            maxLines = 1,
+        )
+    }
+}
+
+internal fun weatherIcon(code: Int): ImageVector = when (code) {
+    0, 1 -> Icons.Rounded.WbSunny
+    2 -> Icons.Rounded.WbCloudy
+    in 51..67, in 80..82 -> Icons.Rounded.WaterDrop
+    in 95..99 -> Icons.Rounded.Thunderstorm
+    else -> Icons.Rounded.Cloud
+}
+
+private fun weatherTint(code: Int): Color = when (code) {
+    0, 1 -> TvColors.Focus
+    in 51..67, in 80..99 -> TvColors.Accent
+    else -> TvColors.TextPrimary
+}
+
+@Composable
+internal fun weatherLabel(code: Int): String = stringResource(
+    when (code) {
+        0, 1 -> string.tv_weather_clear
+        2 -> string.tv_weather_clouds
+        3 -> string.tv_weather_overcast
+        45, 48 -> string.tv_weather_fog
+        in 71..77, 85, 86 -> string.tv_weather_snow
+        in 95..99 -> string.tv_weather_storm
+        in 51..82 -> string.tv_weather_rain
+        else -> string.tv_weather_overcast
+    }
+)
+
+/** Full-bleed art for the focused title, fading into the background where text sits. */
+@Composable
+fun TvImmersiveBackdrop(image: String?, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(TvColors.Background)) {
+        Crossfade(
+            targetState = image,
+            animationSpec = tween(450),
+            label = "tv-backdrop",
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .fillMaxWidth(0.74f)
+                .fillMaxHeight(0.78f)
+        ) { model ->
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.25f to TvColors.Background,
+                        0.52f to TvColors.Background.copy(alpha = 0.72f),
+                        0.95f to TvColors.Background.copy(alpha = 0.10f),
+                    )
+                )
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to TvColors.Background.copy(alpha = 0.86f),
+                        0.17f to TvColors.Background.copy(alpha = 0.10f),
+                        0.42f to TvColors.Background.copy(alpha = 0.10f),
+                        0.76f to TvColors.Background,
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+fun TvRowTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = TvColors.TextPrimary,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+        fontFamily = TvFonts.Body,
+        maxLines = 1,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun TvTitleRow(
+    id: String,
+    heading: String,
+    titles: List<TvTitle>,
+    favoriteIds: Set<Int>,
+    restoreKey: String?,
+    restoreRequester: FocusRequester,
+    onFocus: (String, TvTitle) -> Unit,
+    onClick: (TvTitle) -> Unit,
+    onLongClick: (TvTitle) -> Unit,
+) {
+    Column {
+        TvRowTitle(heading, Modifier.padding(start = 48.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp),
+            modifier = Modifier
+                .focusRestorer()
+                .focusGroup()
+        ) {
+            itemsIndexed(titles, key = { _, title -> title.key }) { _, title ->
+                val focusKey = "$id|${title.key}"
+                TvTitleCard(
+                    title = title,
+                    favorite = title.versions.any { it.id in favoriteIds },
+                    focusRequester = restoreRequester.takeIf { focusKey == restoreKey },
+                    onFocus = { onFocus(focusKey, title) },
+                    onClick = { onClick(title) },
+                    onLongClick = { onLongClick(title) },
+                    modifier = if (title.kind == TvKind.LIVE) {
+                        Modifier.width(150.dp).height(84.dp)
+                    } else {
+                        Modifier.width(108.dp).height(162.dp)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TvTitleCard(
+    title: TvTitle,
+    favorite: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    onFocus: () -> Unit = {},
+) {
+    val live = title.kind == TvKind.LIVE
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.07f else 1f, label = "tv-card-scale")
+    val shape = RoundedCornerShape(12.dp)
+    TvFocusTarget(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        label = title.name,
+        focusRequester = focusRequester,
+        onFocusChange = {
+            focused = it
+            if (it) onFocus()
+        },
+        modifier = modifier
+            .zIndex(if (focused) 1f else 0f)
+            .scale(scale)
+            .clip(shape)
+            .border(
+                width = if (focused) 3.dp else 1.dp,
+                color = if (focused) TvColors.Focus else Color.White.copy(alpha = 0.08f),
+                shape = shape,
+            ),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(TvColors.Surface)
+        ) {
+            // The name sits underneath, so a missing or broken cover still tells what it is.
+            Text(
+                text = title.name,
+                color = TvColors.TextSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = TvFonts.Body,
+                textAlign = TextAlign.Center,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(10.dp)
+                    .then(if (live) Modifier.align(Alignment.BottomCenter) else Modifier),
+            )
+            AsyncImage(
+                model = title.cover,
+                contentDescription = null,
+                contentScale = if (live) ContentScale.Fit else ContentScale.Crop,
+                modifier = if (live) {
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.58f)
+                        .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                } else {
+                    Modifier.fillMaxSize()
+                }
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+            ) {
+                if (favorite) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(TvColors.Background.copy(alpha = 0.84f))
+                            .padding(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            null,
+                            tint = TvColors.Focus,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+                if (title.best.quality == TvQuality.UHD) TvBadge("4K")
+            }
+        }
+    }
+}
+
+@Composable
+fun TvBadge(text: String) {
+    Text(
+        text = text,
+        color = TvColors.OnFocus,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        fontFamily = TvFonts.Body,
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(TvColors.Focus)
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+    )
+}
+
+/**
+ * DPad target that owns the confirm key: a click needs press and release on the same item, so the
+ * release that opened a screen never activates what gets focus next.
+ */
+@Composable
+fun TvFocusTarget(
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    label: String,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    role: Role = Role.Button,
+    selected: Boolean = false,
+    onFocusChange: (Boolean) -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    var pressed by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .onFocusChanged {
+                if (!it.isFocused) pressed = false
+                onFocusChange(it.isFocused)
+            }
+            .onPreviewKeyEvent { event ->
+                if (!event.isConfirm()) return@onPreviewKeyEvent false
+                when (event.type) {
+                    KeyEventType.KeyDown -> {
+                        val repeats = event.nativeKeyEvent.repeatCount
+                        if (repeats == 0) {
+                            pressed = true
+                        } else if (repeats > LONG_PRESS_REPEATS && pressed && onLongClick != null) {
+                            pressed = false
+                            onLongClick()
+                        }
+                    }
+                    KeyEventType.KeyUp -> if (pressed) {
+                        pressed = false
+                        onClick()
+                    }
+                }
+                true
+            }
+            .focusable()
+            .clearAndSetSemantics {
+                contentDescription = label
+                this.role = role
+                this.selected = selected
+                onClick(action = {
+                    onClick()
+                    true
+                })
+            }
+    ) {
+        content()
+    }
+}
+
+private const val LONG_PRESS_REPEATS = 6
+
+private fun KeyEvent.isConfirm(): Boolean =
+    key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter

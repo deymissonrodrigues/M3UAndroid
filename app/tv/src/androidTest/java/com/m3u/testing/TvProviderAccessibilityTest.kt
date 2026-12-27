@@ -25,7 +25,7 @@ class TvProviderAccessibilityTest {
     @Test
     fun dpadBackFromBuiltInProviderFormRestoresTheProviderEntry() {
         ActivityScenario.launch(MainActivity::class.java).use {
-            val homeDescription = context.getString(string.tv_home_title)
+            val homeDescription = context.getString(string.tv_nav_home)
             val statusDescription = context.getString(string.tv_settings_title)
             val providerLabel = context.getString(string.feat_setting_data_source_emby)
             val externalExtensionsLabel =
@@ -89,7 +89,7 @@ class TvProviderAccessibilityTest {
         statusDescription: String,
     ) {
         val railDescriptions = listOf(
-            context.getString(string.tv_home_title),
+            context.getString(string.tv_nav_home),
             context.getString(string.tv_library_title),
             context.getString(string.tv_favorites_title),
             statusDescription,

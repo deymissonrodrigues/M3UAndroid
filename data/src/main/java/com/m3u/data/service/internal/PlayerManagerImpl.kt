@@ -696,6 +696,8 @@ class PlayerManagerImpl @Inject constructor(
                 buildUponParameters()
                     .setForceHighestSupportedBitrate(true)
                     .setTunnelingEnabled(tunneling)
+                    .setPreferredAudioLanguage(java.util.Locale.getDefault().language)
+                    .setPreferredTextLanguage(java.util.Locale.getDefault().language)
             )
         }
     }

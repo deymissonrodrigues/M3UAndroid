@@ -3,17 +3,11 @@ package com.m3u.tv
 import android.content.Intent
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
@@ -21,9 +15,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -38,16 +35,17 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
+import com.m3u.data.repository.discover.ContentDetails
 import com.m3u.data.tv.model.keyCode
 import com.m3u.i18n.R.string
 
 @Composable
 fun App(
-    viewModel: TvHomeViewModel = hiltViewModel()
+    viewModel: TvHomeViewModel = hiltViewModel(),
+    libraryViewModel: TvLibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val player by viewModel.player.collectAsStateWithLifecycle()
-    val currentChannel by viewModel.currentChannel.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val remoteControlCode by viewModel.remoteControlCode.collectAsStateWithLifecycle()
@@ -56,24 +54,56 @@ fun App(
     val context = LocalContext.current
     val diagnosticsShareTitle = stringResource(string.feat_setting_extension_diagnostics_share_title)
     val currentDiagnosticsShareTitle by rememberUpdatedState(diagnosticsShareTitle)
-    var destination by remember { mutableStateOf(TvDestination.Home) }
-    var surface by remember { mutableStateOf(TvSurface.Browse) }
-    val closePlayer = {
-        viewModel.releasePlayer()
-        surface = TvSurface.Browse
+    val library by libraryViewModel.state.collectAsStateWithLifecycle()
+    val details by libraryViewModel.details.collectAsStateWithLifecycle()
+    val login by libraryViewModel.login.collectAsStateWithLifecycle()
+    val playback by libraryViewModel.playback.collectAsStateWithLifecycle()
+    var destination by rememberSaveable { mutableStateOf(TvDestination.Home) }
+    var opened by remember { mutableStateOf<TvTitle?>(null) }
+    var addingList by rememberSaveable { mutableStateOf(false) }
+    var showExtensions by rememberSaveable { mutableStateOf(false) }
+    var backdrop by remember { mutableStateOf<String?>(null) }
+    // Tabs keep the focus when they are what changed the screen; otherwise content takes it.
+    var focusContent by remember { mutableStateOf(true) }
+    var loginStarted by remember { mutableStateOf(false) }
+    val memory = remember { TvFocusMemory() }
+    val tabs = remember { FocusRequester() }
+    val screens = rememberSaveableStateHolder()
+
+    val open: (TvTitle, List<TvTitle>) -> Unit = { title, queue ->
+        if (title.kind == TvKind.LIVE) libraryViewModel.play(title, queue = queue) else opened = title
+    }
+    val playOrOpen: (TvTitle, List<TvTitle>) -> Unit = { title, queue ->
+        if (title.kind == TvKind.SERIES) opened = title else libraryViewModel.play(title, queue = queue)
+    }
+    LaunchedEffect(library.hasPlaylists) {
+        if (library.hasPlaylists == true && !addingList) destination = TvDestination.Home
+    }
+    LaunchedEffect(login) {
+        if (login == TvLoginStatus.IMPORTING) loginStarted = true
+        if (login == TvLoginStatus.IDLE && loginStarted) {
+            loginStarted = false
+            addingList = false
+        }
     }
 
-    val backTarget = tvAppBackTarget(
-        playerVisible = surface == TvSurface.Player,
-        providerSubscriptionVisible = state.providerSubscriptionForm != null,
-        extensionSettingsVisible = state.extensionSettings != null,
-    )
-    BackHandler(enabled = backTarget != TvAppBackTarget.ACTIVITY) {
-        when (backTarget) {
-            TvAppBackTarget.PLAYER -> closePlayer()
-            TvAppBackTarget.PROVIDER_SUBSCRIPTION -> viewModel.closeProviderSubscription()
-            TvAppBackTarget.EXTENSION_SETTINGS -> viewModel.closeExtensionSettings()
-            TvAppBackTarget.ACTIVITY -> Unit
+    BackHandler(enabled = opened != null || addingList || showExtensions || destination != TvDestination.Home) {
+        focusContent = true
+        when {
+            opened != null -> opened = null
+            addingList -> addingList = false
+            showExtensions -> when (
+                tvAppBackTarget(
+                    playerVisible = false,
+                    providerSubscriptionVisible = state.providerSubscriptionForm != null,
+                    extensionSettingsVisible = state.extensionSettings != null,
+                )
+            ) {
+                TvAppBackTarget.PROVIDER_SUBSCRIPTION -> viewModel.closeProviderSubscription()
+                TvAppBackTarget.EXTENSION_SETTINGS -> viewModel.closeExtensionSettings()
+                else -> showExtensions = false
+            }
+            else -> destination = TvDestination.Home
         }
     }
 
@@ -104,76 +134,100 @@ fun App(
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        TvBackdrop(channel = currentChannel ?: state.heroChannel)
-        Row(Modifier.fillMaxSize()) {
-            TvNavigationRail(
-                selected = destination,
-                onSelect = { destination = it }
-            )
-            TvBrowsePane(
-                destination = destination,
-                state = state,
-                onOpenLibrary = { destination = TvDestination.Library },
-                onPlaylist = {
-                    viewModel.selectPlaylist(it)
-                    destination = TvDestination.Library
-                },
-                onRefresh = viewModel::refreshSelectedPlaylist,
-                onPlay = {
-                    viewModel.play(it)
-                    surface = TvSurface.Player
-                },
-                onPlayRecent = {
-                    viewModel.playRecent()
-                    surface = TvSurface.Player
-                },
-                onExternalExtensionsEnabled = viewModel::setExternalExtensionsEnabled,
-                onEnableExtension = viewModel::enableExtensionPlugin,
-                onReauthorizeExtension = viewModel::reauthorizeExtensionPlugin,
-                onDisableExtension = viewModel::disableExtensionPlugin,
-                onRevokeExtension = viewModel::revokeExtensionPlugin,
-                onClearExtensionData = viewModel::clearExtensionData,
-                onExportExtensionDiagnostics = viewModel::exportExtensionDiagnostics,
-                onOpenExtensionSettings = { extensionId ->
-                    viewModel.openExtensionSettings(extensionId, localeTag)
-                },
-                onCloseExtensionSettings = viewModel::closeExtensionSettings,
-                onUpdateExtensionSetting = { sectionId, fieldKey, editToken, value ->
-                    viewModel.updateExtensionSetting(
-                        sectionId,
-                        fieldKey,
-                        editToken,
-                        value,
-                        localeTag,
-                    )
-                },
-                onRefreshProviders = viewModel::refreshSubscriptionProviders,
-                onOpenProviderSubscription = viewModel::openProviderSubscription,
-                onReauthenticateProvider = viewModel::reauthenticateProviderAccount,
-                onCloseProviderSubscription = viewModel::closeProviderSubscription,
-                onUpdateProviderTitle = viewModel::updateProviderSubscriptionTitle,
-                onSelectProviderKind = viewModel::selectProviderKind,
-                onUpdateProviderSetting = viewModel::updateProviderSetting,
-                onSubmitProviderSubscription = viewModel::submitProviderSubscription,
-            )
-        }
-
-        AnimatedVisibility(
-            visible = surface == TvSurface.Player,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            TvPlayerScreen(
+        val playing = playback
+        val title = opened
+        when {
+            playing != null -> TvPlayerScreen(
+                playback = playing,
                 player = player,
-                channel = currentChannel,
                 isPlaying = isPlaying,
                 playbackState = playbackState,
+                favorite = playing.title.versions.any { it.id in library.favoriteIds },
                 onPlayPause = { viewModel.pauseOrContinue(!isPlaying) },
-                onBack = closePlayer,
-                onClose = closePlayer
+                onFavorite = { libraryViewModel.toggleFavorite(playing.title) },
+                onZap = libraryViewModel::zap,
+                onNextVersion = libraryViewModel::nextVersion,
+                onNextEpisode = libraryViewModel::nextEpisode,
+                onClose = {
+                    focusContent = true
+                    libraryViewModel.stop()
+                },
             )
+
+            library.hasPlaylists == null -> TvCenteredMessage(stringResource(string.tv_home_loading))
+
+            showExtensions -> ExtensionsPane(state, viewModel, localeTag)
+
+            library.hasPlaylists == false || addingList -> TvLoginScreen(
+                status = login,
+                onSubmit = libraryViewModel::submitLogin,
+            )
+
+            title != null -> {
+                var shown by remember(title.key) { mutableStateOf(title) }
+                var loaded by remember(title.key) { mutableStateOf(false) }
+                LaunchedEffect(title.key) {
+                    libraryViewModel.loadDetails(title)
+                    loaded = true
+                    shown = libraryViewModel.rankVersions(title)
+                }
+                TvImmersiveBackdrop(details[title.key]?.backdrop ?: title.cover)
+                TvDetailsScreen(
+                    title = shown,
+                    details = details[title.key],
+                    detailsLoaded = loaded,
+                    favorite = title.versions.any { it.id in library.favoriteIds },
+                    lastEpisodeId = libraryViewModel.lastEpisodeId(title.best),
+                    onPlay = { version -> libraryViewModel.play(shown, version) },
+                    onPlayEpisode = { episode ->
+                        libraryViewModel.playEpisode(
+                            title = title,
+                            version = title.best,
+                            episodes = details[title.key]?.episodes.orEmpty(),
+                            episode = episode,
+                        )
+                    },
+                    onFavorite = { libraryViewModel.toggleFavorite(title) },
+                )
+            }
+
+            else -> {
+                TvImmersiveBackdrop(backdrop.takeIf { destination == TvDestination.Home })
+                Column(Modifier.fillMaxSize()) {
+                    TvTopBar(
+                        selected = destination,
+                        weather = library.weather,
+                        focusRequester = tabs,
+                        onSelect = {
+                            focusContent = false
+                            destination = it
+                        },
+                    )
+                    Box(Modifier.weight(1f)) {
+                        screens.SaveableStateProvider(destination.name) {
+                            BrowseDestination(
+                                destination = destination,
+                                library = library,
+                                details = details,
+                                memory = memory,
+                                tabs = tabs,
+                                takeFocus = focusContent,
+                                onBackdrop = { backdrop = it },
+                                onNeedDetails = libraryViewModel::loadDetails,
+                                onPlayOrOpen = playOrOpen,
+                                onOpen = open,
+                                onFavorite = libraryViewModel::toggleFavorite,
+                                onRefresh = libraryViewModel::refreshLists,
+                                onToggleWeather = libraryViewModel::toggleWeatherPlace,
+                                onAddList = { addingList = true },
+                                onRemoveLists = libraryViewModel::removeLists,
+                                onExtensions = { showExtensions = true },
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         remoteControlCode?.let { code ->
@@ -199,4 +253,110 @@ fun App(
             )
         }
     }
+}
+
+@Composable
+private fun BrowseDestination(
+    destination: TvDestination,
+    library: TvLibraryState,
+    details: Map<String, ContentDetails>,
+    memory: TvFocusMemory,
+    tabs: FocusRequester,
+    takeFocus: Boolean,
+    onBackdrop: (String?) -> Unit,
+    onNeedDetails: suspend (TvTitle) -> Unit,
+    onPlayOrOpen: (TvTitle, List<TvTitle>) -> Unit,
+    onOpen: (TvTitle, List<TvTitle>) -> Unit,
+    onFavorite: (TvTitle) -> Unit,
+    onRefresh: () -> Unit,
+    onToggleWeather: () -> Unit,
+    onAddList: () -> Unit,
+    onRemoveLists: () -> Unit,
+    onExtensions: () -> Unit,
+) {
+    when (destination) {
+        TvDestination.Home -> TvHomeScreen(
+            state = library,
+            details = details,
+            memory = memory,
+            tabs = tabs,
+            takeFocus = takeFocus,
+            onBackdrop = onBackdrop,
+            onNeedDetails = onNeedDetails,
+            onPlay = onPlayOrOpen,
+            onFavorite = onFavorite,
+        )
+
+        TvDestination.Live, TvDestination.Movies, TvDestination.Series -> TvCatalogScreen(
+            screen = destination.name,
+            kind = when (destination) {
+                TvDestination.Live -> TvKind.LIVE
+                TvDestination.Movies -> TvKind.MOVIE
+                else -> TvKind.SERIES
+            },
+            state = library,
+            memory = memory,
+            tabs = tabs,
+            takeFocus = takeFocus,
+            onOpen = onOpen,
+            onFavorite = onFavorite,
+        )
+
+        TvDestination.Favorites -> TvFavoritesScreen(
+            state = library,
+            memory = memory,
+            tabs = tabs,
+            takeFocus = takeFocus,
+            onOpen = onOpen,
+            onFavorite = onFavorite,
+        )
+
+        TvDestination.Search -> TvSearchScreen(
+            state = library,
+            takeFocus = takeFocus,
+            onOpen = onOpen,
+            onFavorite = onFavorite,
+        )
+
+        TvDestination.Settings -> TvSettingsScreen(
+            state = library,
+            takeFocus = takeFocus,
+            onRefresh = onRefresh,
+            onToggleWeather = onToggleWeather,
+            onAddList = onAddList,
+            onRemoveLists = onRemoveLists,
+            onExtensions = onExtensions,
+        )
+    }
+}
+
+@Composable
+private fun ExtensionsPane(
+    state: TvUiState,
+    viewModel: TvHomeViewModel,
+    localeTag: String,
+) {
+    StatusScreen(
+        state = state,
+        onExternalExtensionsEnabled = viewModel::setExternalExtensionsEnabled,
+        onEnableExtension = viewModel::enableExtensionPlugin,
+        onReauthorizeExtension = viewModel::reauthorizeExtensionPlugin,
+        onDisableExtension = viewModel::disableExtensionPlugin,
+        onRevokeExtension = viewModel::revokeExtensionPlugin,
+        onClearExtensionData = viewModel::clearExtensionData,
+        onExportExtensionDiagnostics = viewModel::exportExtensionDiagnostics,
+        onOpenExtensionSettings = { viewModel.openExtensionSettings(it, localeTag) },
+        onCloseExtensionSettings = viewModel::closeExtensionSettings,
+        onUpdateExtensionSetting = { sectionId, fieldKey, editToken, value ->
+            viewModel.updateExtensionSetting(sectionId, fieldKey, editToken, value, localeTag)
+        },
+        onRefreshProviders = viewModel::refreshSubscriptionProviders,
+        onOpenProviderSubscription = viewModel::openProviderSubscription,
+        onReauthenticateProvider = viewModel::reauthenticateProviderAccount,
+        onCloseProviderSubscription = viewModel::closeProviderSubscription,
+        onUpdateProviderTitle = viewModel::updateProviderSubscriptionTitle,
+        onSelectProviderKind = viewModel::selectProviderKind,
+        onUpdateProviderSetting = viewModel::updateProviderSetting,
+        onSubmitProviderSubscription = viewModel::submitProviderSubscription,
+    )
 }

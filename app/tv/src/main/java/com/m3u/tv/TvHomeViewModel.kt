@@ -761,19 +761,12 @@ class TvHomeViewModel @Inject constructor(
                     val selected = previous
                         ?.let { active -> playlists.firstOrNull { it.url == active.url } }
                         ?: playlists.firstOrNull()
-                    val previousCount = previous?.let { playlist -> state.counts.countFor(playlist.url) }
-                    val selectedCount = selected?.let { playlist -> counts.countFor(playlist.url) }
-
                     _state.update {
                         it.copy(
                             playlists = playlists,
                             counts = counts,
                             selectedPlaylist = selected
                         )
-                    }
-
-                    if (selected != null && (selected.url != previous?.url || selectedCount != previousCount)) {
-                        loadChannels(selected.url)
                     }
                 }
         }
@@ -821,9 +814,6 @@ class TvHomeViewModel @Inject constructor(
             }
         }
     }
-
-    private fun Map<Playlist, Int>.countFor(url: String): Int? =
-        entries.firstOrNull { it.key.url == url }?.value
 
     private companion object {
         const val TV_SETTINGS_SURFACE = "tv"

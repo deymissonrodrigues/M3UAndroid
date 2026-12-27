@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tv-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tv:
     runs-on: ubuntu-latest
@@ -15,23 +19,66 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           java-version: 17
           distribution: "zulu"
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       # Mantém a mesma assinatura entre versões, para atualizar sem desinstalar.
       - name: Assinatura
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: tv-debug-keystore-v1
-      - name: Testar textos
-        run: ./gradlew :i18n:testDebugUnitTest
-      - name: Gerar APK
-        run: ./gradlew :app:tv:assembleRelease
+      - name: Compilar, testar e gerar APK
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -o pipefail
+          if ! ./gradlew :i18n:testDebugUnitTest :app:tv:testDebugUnitTest :app:tv:assembleRelease --continue 2>&1 | tee build.log; then
+            grep -hE "^e: |FAILED|error:|What went wrong|Error at|Missing class|AAPT" -A3 build.log | sed "s#file://$PWD/##" | head -c 14000 > errors.txt
+            split -C 3500 errors.txt part-
+            for f in part-*; do echo "::error title=Compilação::$(sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' $f)"; done
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: apk-tv
           if-no-files-found: error
           path: app/tv/build/outputs/published-apk/release/*.apk
+
+  telas:
+    needs: tv
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-tv
+          path: apk
+      - name: Ligar a aceleração do emulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core > /dev/null
+          nohup python3 testing/tv-preview/server.py > /tmp/server.log 2>&1 &
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash testing/tv-preview/run.sh /tmp/telas "$(ls apk/*.apk | head -1)"
+      - name: Guardar as telas em um ramo separado
+        if: always()
+        run: |
+          mkdir -p /tmp/telas && cd /tmp/telas && cp /tmp/server.log . || true
+          git init -q -b previa-telas . && git add -A
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Telas do teste ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previa-telas

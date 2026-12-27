@@ -1,10 +1,13 @@
 package com.m3u.tv
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.Font
@@ -12,17 +15,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 
 object TvColors {
-    val Background = Color(0xFF05070B)
-    val BackgroundSoft = Color(0xFF0D1118)
-    val Surface = Color(0xFF151B24)
-    val SurfaceRaised = Color(0xFF202A36)
-    val Focus = Color(0xFF8DF2C7)
-    val Accent = Color(0xFFFFC37A)
+    val Background = Color(0xFF090E1A)
+    val BackgroundSoft = Color(0xFF0E1526)
+    val Surface = Color(0xFF172136)
+    val SurfaceRaised = Color(0xFF223050)
+    val Focus = Color(0xFFFFC247)
+    val Accent = Color(0xFF9FD0FF)
     val Danger = Color(0xFFFF8A80)
-    val OnFocus = Color(0xFF06100C)
-    val TextPrimary = Color(0xFFF7FAFC)
-    val TextSecondary = Color(0xFFB6C1CC)
-    val TextMuted = Color(0xFF7B8794)
+    val OnFocus = Color(0xFF1A1302)
+    val TextPrimary = Color(0xFFF3F6FC)
+    val TextSecondary = Color(0xFFC0CBE0)
+    val TextMuted = Color(0xFF8E9BB5)
 }
 
 object TvFonts {
@@ -41,12 +44,10 @@ enum class TvDestination(
     val icon: ImageVector
 ) {
     Home(Icons.Rounded.Home),
-    Library(Icons.AutoMirrored.Rounded.PlaylistPlay),
+    Live(Icons.Rounded.LiveTv),
+    Movies(Icons.Rounded.Movie),
+    Series(Icons.Rounded.VideoLibrary),
     Favorites(Icons.Rounded.Favorite),
-    Status(Icons.Rounded.Settings)
-}
-
-enum class TvSurface {
-    Browse,
-    Player
+    Search(Icons.Rounded.Search),
+    Settings(Icons.Rounded.Settings)
 }

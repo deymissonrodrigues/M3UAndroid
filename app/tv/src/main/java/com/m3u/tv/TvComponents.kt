@@ -46,7 +46,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.nativeKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -82,97 +83,6 @@ import com.m3u.i18n.R.string
 import java.util.Locale
 
 @Composable
-fun TvBackdrop(channel: Channel?) {
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    Box(Modifier.fillMaxSize()) {
-        AsyncImage(
-            model = channel?.cover,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.78f))
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        *tvLeadingGradientColorStops(
-                            isRtl = isRtl,
-                            leading = TvColors.Background,
-                            middle = TvColors.Background.copy(alpha = 0.92f),
-                            trailing = TvColors.Background.copy(alpha = 0.72f),
-                            middlePosition = 0.58f,
-                        ).toTypedArray()
-                    )
-                )
-        )
-    }
-}
-
-@Composable
-fun TvNavigationRail(
-    selected: TvDestination,
-    onSelect: (TvDestination) -> Unit
-) {
-    Column(
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .width(112.dp)
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
-    ) {
-        TvDestination.entries.forEach { destination ->
-            RailItem(
-                destination = destination,
-                selected = destination == selected,
-                onClick = { onSelect(destination) }
-            )
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun RailItem(
-    destination: TvDestination,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    FocusFrame(
-        onClick = onClick,
-        selected = selected,
-        selectionState = selected,
-        semanticsLabel = destination.label(),
-        shape = RoundedCornerShape(16.dp),
-        semanticRole = Role.Tab,
-        modifier = Modifier.size(64.dp)
-    ) { focused ->
-        Icon(
-            imageVector = destination.icon,
-            contentDescription = null,
-            tint = if (selected || focused) TvColors.OnFocus else TvColors.TextSecondary,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(28.dp)
-        )
-    }
-}
-
-@Composable
-private fun TvDestination.label(): String = when (this) {
-    TvDestination.Home -> stringResource(string.tv_home_title)
-    TvDestination.Library -> stringResource(string.tv_library_title)
-    TvDestination.Favorites -> stringResource(string.tv_favorites_title)
-    TvDestination.Status -> stringResource(string.tv_settings_title)
-}
-
-@Composable
 fun FocusFrame(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -194,6 +104,7 @@ fun FocusFrame(
     content: @Composable BoxScope.(focused: Boolean) -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (focused && enabled) focusedScale else 1f,
         label = "tv-focus-scale"
@@ -229,16 +140,22 @@ fun FocusFrame(
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged {
                 focused = it.isFocused
-                if (it.isFocused) onFocus()
+                if (it.isFocused) onFocus() else pressed = false
             }
             .then(
                 if (enabled) {
                     Modifier
-                        .onKeyEvent { event ->
+                        .onPreviewKeyEvent { event ->
                             when {
                                 onKey(event) -> true
-                                event.type == KeyEventType.KeyUp && event.key.isDpadConfirmKey() -> {
-                                    onClick()
+                                // The release that opened this screen must not click it as well.
+                                event.key.isDpadConfirmKey() -> {
+                                    if (event.type == KeyEventType.KeyDown) {
+                                        if (event.nativeKeyEvent.repeatCount == 0) pressed = true
+                                    } else if (event.type == KeyEventType.KeyUp && pressed) {
+                                        pressed = false
+                                        onClick()
+                                    }
                                     true
                                 }
                                 else -> false
@@ -455,158 +372,6 @@ fun SectionTitle(
 }
 
 @Composable
-fun ChannelCard(
-    channel: Channel,
-    onPlay: () -> Unit,
-    modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null,
-    onFocused: () -> Unit = {},
-    compact: Boolean = false
-) {
-    FocusFrame(
-        onClick = onPlay,
-        modifier = modifier,
-        focusRequester = focusRequester,
-        onFocus = onFocused,
-        shape = RoundedCornerShape(12.dp)
-    ) { focused ->
-        val primaryTextColor = if (focused) TvColors.OnFocus else TvColors.TextPrimary
-        val secondaryTextColor = if (focused) TvColors.OnFocus.copy(alpha = 0.78f) else TvColors.TextSecondary
-        if (compact) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    PosterArt(
-                        model = channel.cover,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(8.dp))
-                    )
-                }
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 32.dp)
-                ) {
-                    Text(
-                        text = channel.title.title(),
-                        color = primaryTextColor,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = TvFonts.Body,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        } else {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(16.dp)
-            ) {
-                Box {
-                    PosterArt(
-                        model = channel.cover,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(8.dp))
-                    )
-                }
-                Text(
-                    text = channel.title.title(),
-                    color = primaryTextColor,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = TvFonts.Body,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = channel.category.ifBlank { stringResource(string.feat_playlist_scheme_unknown) },
-                    color = secondaryTextColor,
-                    fontSize = 12.sp,
-                    fontFamily = TvFonts.Body,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun PlaylistCard(
-    playlist: Playlist,
-    count: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null
-) {
-    val largeTextLayout = tvLargeTextLayout(LocalDensity.current.fontScale)
-    FocusFrame(
-        onClick = onClick,
-        selected = selected,
-        selectionState = selected,
-        modifier = modifier.heightIn(min = largeTextLayout.playlistCardMinHeightDp.dp),
-        focusRequester = focusRequester,
-        shape = RoundedCornerShape(12.dp)
-    ) { focused ->
-        val active = selected || focused
-        val primaryTextColor = if (active) TvColors.OnFocus else TvColors.TextPrimary
-        val secondaryTextColor = if (active) TvColors.OnFocus.copy(alpha = 0.72f) else TvColors.TextSecondary
-        Column(
-            verticalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (active) TvColors.OnFocus else TvColors.Focus)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                    contentDescription = null,
-                    tint = if (active) TvColors.Focus else TvColors.OnFocus,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = playlist.title.title(),
-                    color = primaryTextColor,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = TvFonts.Body,
-                    maxLines = if (largeTextLayout.stackEmptyLibrary) 2 else 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = playlistLabel(playlist, count),
-                    color = secondaryTextColor,
-                    fontSize = 12.sp,
-                    fontFamily = TvFonts.Body,
-                    maxLines = if (largeTextLayout.stackEmptyLibrary) 2 else 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun MetricTile(
     title: String,
     value: String,
@@ -708,13 +473,3 @@ fun InfoPill(
 private fun Key.isDpadConfirmKey(): Boolean = this == Key.DirectionCenter ||
     this == Key.Enter ||
     this == Key.NumPadEnter
-
-@Composable
-fun playlistLabel(playlist: Playlist, count: Int): String {
-    val type = when {
-        playlist.isSeries -> stringResource(string.tv_playlist_type_series)
-        playlist.isVod -> stringResource(string.tv_playlist_type_vod)
-        else -> playlist.source.value.uppercase(Locale.ROOT)
-    }
-    return pluralStringResource(plurals.tv_playlist_label, count, type, count)
-}
