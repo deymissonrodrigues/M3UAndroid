@@ -21,7 +21,10 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.rtmp.RtmpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.MediaExtractorCompat
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.RenderersFactory
+import com.m3u.data.service.PlaybackMeter
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
@@ -296,7 +299,8 @@ class PlayerManagerImpl @Inject constructor(
                 val licenseType = channel.licenseType.orEmpty()
                 val licenseKey = channel.licenseKey.orEmpty()
 
-                channelRepository.reportPlayed(channel.id)
+                // It shares a lock with the list update, which may take minutes: never wait for it.
+                ioCoroutineScope.launch { runCatching { channelRepository.reportPlayed(channel.id) } }
                 if (!providerSessionState.isCurrent(generation)) return
 
                 val playlist = playlistRepository.get(channel.playlistUrl)
@@ -618,6 +622,7 @@ class PlayerManagerImpl @Inject constructor(
         .setMediaSourceFactory(mediaSourceFactory)
         .setRenderersFactory(if (ownDecoder) ownRenderersFactory else renderersFactory)
         .setTrackSelector(createTrackSelector(tunneling))
+        .setLoadControl(createLoadControl())
         .setHandleAudioBecomingNoisy(true)
         .build()
         .apply {
@@ -700,6 +705,19 @@ class PlayerManagerImpl @Inject constructor(
         Codecs.createRenderersFactory(context, preferOwn = true)
     }
 
+    /**
+     * Keeps up to two minutes ahead, within what the memory of this TV allows. After running dry it
+     * collects a longer stretch, because one longer wait is better than stopping every few seconds.
+     */
+    private fun createLoadControl(): LoadControl {
+        val share = (Runtime.getRuntime().maxMemory() / 3)
+            .coerceIn(48L * 1024 * 1024, 160L * 1024 * 1024)
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(60_000, 120_000, 2_500, 8_000)
+            .setTargetBufferBytes(share.toInt())
+            .build()
+    }
+
     private fun createTrackSelector(tunneling: Boolean): TrackSelector {
         return DefaultTrackSelector(context).apply {
             setParameters(
@@ -732,6 +750,7 @@ class PlayerManagerImpl @Inject constructor(
         // Some servers refuse clients that do not say what they are.
         val upstream = OkHttpDataSource.Factory(client)
             .setUserAgent(userAgent ?: defaultUserAgent)
+            .setTransferListener(PlaybackMeter)
         if (!providerPlayback) {
             upstream.setDefaultRequestProperties(requestHeaders)
         }

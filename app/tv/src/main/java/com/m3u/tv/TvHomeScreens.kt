@@ -1,7 +1,6 @@
 package com.m3u.tv
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -11,7 +10,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
 import coil.imageLoader
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -238,7 +243,14 @@ fun TvHomeScreen(
         if (!onSlide || about != null || slides.size < 2) return@LaunchedEffect
         // The next picture is fetched ahead, so it is there when its turn comes.
         slides[(slideIndex + 1).mod(slides.size)].backdrop?.let { next ->
-            context.imageLoader.enqueue(ImageRequest.Builder(context).data(next).build())
+            context.imageLoader.enqueue(
+                // Only the file is wanted here; a full-size copy in memory would crowd out films.
+                ImageRequest.Builder(context)
+                    .data(next)
+                    .size(32)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build()
+            )
         }
         delay(SLIDE_TIME)
         turn(1)
@@ -253,7 +265,14 @@ fun TvHomeScreen(
         ) {
             var slideFocused by remember { mutableStateOf(false) }
             if (onSlide && slide != null) {
-                Crossfade(slide, animationSpec = tween(500), label = "tv-slide") { current ->
+                AnimatedContent(
+                    targetState = slide,
+                    transitionSpec = {
+                        (fadeIn(tween(520, delayMillis = 120)) +
+                            slideInHorizontally(tween(620)) { it / 6 }) togetherWith fadeOut(tween(220))
+                    },
+                    label = "tv-slide",
+                ) { current ->
                     TvSlideSummary(
                         slide = current,
                         details = current.title?.let { details[it.key] },

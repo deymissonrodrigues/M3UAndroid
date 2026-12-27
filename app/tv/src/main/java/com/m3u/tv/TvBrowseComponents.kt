@@ -13,7 +13,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.window.Dialog
@@ -382,7 +388,18 @@ fun TvImmersiveBackdrop(art: TvBackdropArt?, modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxSize()
         ) { shown ->
             if (shown?.artwork != null) {
-                Box(Modifier.fillMaxSize()) {
+                // A slow push-in, like a camera, keeps the big picture alive.
+                val zoom = remember { Animatable(1f) }
+                LaunchedEffect(Unit) { zoom.animateTo(1.09f, tween(11_000, easing = LinearEasing)) }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoom.value
+                            scaleY = zoom.value
+                            transformOrigin = TransformOrigin(0.8f, 0.3f)
+                        }
+                ) {
                     AsyncImage(
                         model = shown.artwork,
                         contentDescription = null,
@@ -554,12 +571,14 @@ fun TvTitleRow(
     ranked: Boolean = false,
     progress: Map<String, TvResume> = emptyMap(),
 ) {
+    var rowFocused by remember { mutableStateOf(false) }
     Column {
         TvRowTitle(heading, Modifier.padding(start = 48.dp))
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 20.dp),
             modifier = Modifier
+                .onFocusChanged { rowFocused = it.hasFocus }
                 .focusRestorer()
                 .focusGroup()
         ) {
@@ -575,6 +594,7 @@ fun TvTitleRow(
                     onClick = { onClick(title) },
                     onLongClick = { onLongClick(title) },
                     progress = progress[title.key]?.fraction,
+                    dimmed = rowFocused,
                     modifier = if (title.kind == TvKind.LIVE) {
                         Modifier.width(150.dp).height(84.dp)
                     } else {
@@ -603,6 +623,10 @@ private fun TvRank(position: Int) {
     )
 }
 
+private val CARD_LIGHT =
+    Brush.linearGradient(listOf(Color(0xFFFFF3D0), TvColors.Focus, Color(0xFFFF8F3C), Color(0xFFFFF3D0)))
+private val CARD_EDGE = SolidColor(Color.White.copy(alpha = 0.08f))
+
 @Composable
 fun TvTitleCard(
     title: TvTitle,
@@ -613,15 +637,22 @@ fun TvTitleCard(
     focusRequester: FocusRequester? = null,
     onFocus: () -> Unit = {},
     progress: Float? = null,
+    /** Another card of the same row has the attention. */
+    dimmed: Boolean = false,
 ) {
     val live = title.kind == TvKind.LIVE
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.13f else 1f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        targetValue = if (focused) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
         label = "tv-card-scale",
     )
-    val glow by animateDpAsState(if (focused) 22.dp else 0.dp, tween(200), label = "tv-card-glow")
+    val presence by animateFloatAsState(
+        targetValue = if (dimmed && !focused) 0.5f else 1f,
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "tv-card-presence",
+    )
+    val glow by animateDpAsState(if (focused) 30.dp else 0.dp, tween(220), label = "tv-card-glow")
     val shape = RoundedCornerShape(12.dp)
     TvFocusTarget(
         onClick = onClick,
@@ -635,11 +666,12 @@ fun TvTitleCard(
         modifier = modifier
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
+            .alpha(presence)
             .shadow(glow, shape, ambientColor = TvColors.Focus, spotColor = TvColors.Focus)
             .clip(shape)
             .border(
-                width = if (focused) 3.dp else 1.dp,
-                color = if (focused) TvColors.Focus else Color.White.copy(alpha = 0.08f),
+                width = if (focused) 4.dp else 1.dp,
+                brush = if (focused) CARD_LIGHT else CARD_EDGE,
                 shape = shape,
             ),
     ) {

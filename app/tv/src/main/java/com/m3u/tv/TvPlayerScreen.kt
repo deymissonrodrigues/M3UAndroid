@@ -2,7 +2,16 @@ package com.m3u.tv
 
 import androidx.activity.compose.BackHandler
 import android.content.Context
+import android.app.ActivityManager
 import android.media.AudioManager
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import com.m3u.data.service.PlaybackMeter
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -187,6 +196,43 @@ fun TvPlayerScreen(
     val offersIntro = !failed && playback.episode != null && position < INTRO_WINDOW
     val view = LocalView.current
 
+    var speed by remember { mutableFloatStateOf(0f) }
+    var ahead by remember { mutableLongStateOf(0L) }
+    var freeMemory by remember { mutableIntStateOf(0) }
+    var decoder by remember { mutableStateOf<String?>(null) }
+    var started by remember(sourceKey) { mutableStateOf(false) }
+    LaunchedEffect(isPlaying) { if (isPlaying) started = true }
+    val stalled = opening && started
+    DisposableEffect(player) {
+        val source = player as? ExoPlayer
+        val listener = object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                decoder = decoderName
+            }
+        }
+        decoder = null
+        source?.addAnalyticsListener(listener)
+        onDispose { source?.removeAnalyticsListener(listener) }
+    }
+    LaunchedEffect(stalled) {
+        if (!stalled) return@LaunchedEffect
+        val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val since = System.nanoTime()
+        val before = PlaybackMeter.bytes.get()
+        while (true) {
+            delay(500)
+            val seconds = (System.nanoTime() - since) / 1e9f
+            speed = (PlaybackMeter.bytes.get() - before) * 8 / 1e6f / seconds
+            ahead = player?.totalBufferedDuration ?: 0L
+            freeMemory = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+                .availMem.let { (it / (1024 * 1024)).toInt() }
+        }
+    }
     // What was chosen for this series or film is what it opens with the next time.
     val audioKey = "audio:${playback.title.key}"
     val textKey = "text:${playback.title.key}"
@@ -380,6 +426,14 @@ fun TvPlayerScreen(
                     .padding(bottom = if (controls) 150.dp else 0.dp),
             )
         }
+        // The picture steps back while the buttons are up.
+        AnimatedVisibility(
+            visible = controls && !opening,
+            enter = fadeIn(tween(320)),
+            exit = fadeOut(tween(320)),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
+        }
         if (opening && position <= 0L || opening && player == null) {
             TvImmersiveBackdrop(art)
         }
@@ -409,6 +463,21 @@ fun TvPlayerScreen(
                     fontSize = 15.sp,
                     fontFamily = TvFonts.Body,
                 )
+                if (stalled) {
+                    // Enough to tell a slow source from a busy TV, in a photo.
+                    Text(
+                        text = stringResource(
+                            string.tv_player_stall, speed, ahead / 1000f, freeMemory,
+                        ) + listOfNotNull(
+                            "${videoSize.width}×${videoSize.height}".takeIf { videoSize.width > 0 },
+                            decoder,
+                        ).joinToString(" · ", prefix = "\n"),
+                        color = TvColors.TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = TvFonts.Body,
+                    )
+                }
             }
         }
         if (failed && error != null) {
@@ -460,8 +529,8 @@ fun TvPlayerScreen(
         }
         AnimatedVisibility(
             visible = controls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = slideInVertically(tween(380, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260)),
+            exit = slideOutVertically(tween(300, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(260)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             Column(

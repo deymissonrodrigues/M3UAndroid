@@ -43,6 +43,7 @@ import com.m3u.data.repository.playlist.PlaylistRepository
 import com.m3u.data.service.MediaCommand
 import com.m3u.data.service.PlayerManager
 import com.m3u.data.worker.SubscriptionWorker
+import coil.imageLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
@@ -239,6 +240,7 @@ class TvLibraryViewModel @Inject constructor(
             restoreSnapshot()
             observeLibrary()
         }
+        observeWatching()
         observeImport()
         observeFavorites()
         observeEndOfEpisode()
@@ -320,6 +322,8 @@ class TvLibraryViewModel @Inject constructor(
                         }
                         return@collectLatest
                     }
+                    // With a home on screen already, the new arrangement can wait for the film.
+                    if (state.value.organized) waitWhileWatching()
                     rebuildLibrary(lists)
                     if (!checkedForUpdates) {
                         checkedForUpdates = true
@@ -571,6 +575,7 @@ class TvLibraryViewModel @Inject constructor(
             waitWhilePlaying()
             var changed = false
             accounts.forEachIndexed { index, playlist ->
+                waitWhileWatching()
                 _state.update {
                     it.copy(sync = TvSync(TvSyncStage.CHECKING, 100 * index / accounts.size))
                 }
@@ -598,6 +603,25 @@ class TvLibraryViewModel @Inject constructor(
             arrangeHome()
             if (changed && state.value.updateOnOpen) refreshLists()
         }
+    }
+
+    private suspend fun waitWhileWatching() {
+        _playback.first { it == null || it.preview }
+    }
+
+    private fun observeWatching() {
+        viewModelScope.launch {
+            _playback.map { it != null && !it.preview }.distinctUntilChanged().collect { watching ->
+                PlaylistImportProgress.setWatching(watching)
+                // The posters of the menus are not needed again until the film is over.
+                if (watching) context.imageLoader.memoryCache?.clear()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        PlaylistImportProgress.setWatching(false)
+        super.onCleared()
     }
 
     private suspend fun waitWhilePlaying() {
@@ -1151,7 +1175,7 @@ class TvLibraryViewModel @Inject constructor(
                         episodeTitle = episode?.title,
                     ),
                 )
-                if (!kept || finished) remember(item, episode)
+                if (!kept || finished) remember(playback.title, item, episode)
                 kept = true
                 finished = false
             }
@@ -1171,7 +1195,7 @@ class TvLibraryViewModel @Inject constructor(
             referenceOf(item),
             TvResume(0L, 0L, next.season, next.number, next.id, next.title),
         )
-        remember(item, next)
+        remember(playback.title, item, next)
     }
 
     private fun saveResume(reference: String, mark: TvResume) {
@@ -1206,14 +1230,20 @@ class TvLibraryViewModel @Inject constructor(
     private fun referenceOf(item: TvItem): String =
         "${item.playlistUrl}#${item.relationId ?: item.rawTitle}"
 
-    private fun remember(item: TvItem, episode: ContentEpisode?) {
+    private fun remember(title: TvTitle, item: TvItem, episode: ContentEpisode?) {
         val reference = referenceOf(item)
         val previous = recentReferences().filterNot { it == reference }
         preferences.edit {
             putString(KEY_RECENT, (listOf(reference) + previous).take(ROW_LIMIT).joinToString("\n"))
             if (episode != null) putString(KEY_EPISODE + reference, episode.id)
         }
-        if (state.value.organized) viewModelScope.launch { arrangeHome() }
+        // Only this row changes, so the film does not pay for arranging the whole home again.
+        _state.update { state ->
+            state.copy(
+                recent = (listOf(title) + state.recent.filterNot { it.key == title.key }).take(ROW_LIMIT)
+            )
+        }
+        viewModelScope.launch { saveSnapshot() }
     }
 
     private fun recentReferences(): List<String> =

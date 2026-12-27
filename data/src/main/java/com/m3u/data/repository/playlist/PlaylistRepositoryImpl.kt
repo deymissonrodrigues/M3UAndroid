@@ -365,8 +365,10 @@ internal class PlaylistRepositoryImpl @Inject constructor(
             callback(0)
             var received = 0
             val receivedPlaylistUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            PlaylistImportProgress.awaitTurn()
             val stagedChannels = xtreamParser.parse(input).map { current ->
                 received++
+                if (received % 100 == 0) PlaylistImportProgress.awaitTurn()
                 receivedPlaylistUrls += when (current) {
                     is XtreamLive -> livePlaylistUrl
                     is XtreamVod -> vodPlaylistUrl
@@ -442,6 +444,8 @@ internal class PlaylistRepositoryImpl @Inject constructor(
             }
             var saved = 0
             try {
+                // Never inside the transaction: the player needs the database as well.
+                PlaylistImportProgress.awaitTurn()
                 val playlistStrategy = settings[PreferencesKeys.PLAYLIST_STRATEGY]
                 database.withTransaction {
                     val favOrHiddenRelationIdsByPlaylistUrl: Map<String, Set<String>> =
