@@ -269,4 +269,5 @@
     <string name="tv_update_none">Você já tem a versão mais nova.</string>
     <string name="tv_update_unknown">Não foi possível procurar agora.</string>
     <string name="tv_player_stall">Chegando: %1$.1f Mbps · Reserva: %2$.0f s · Memória livre: %3$d MB</string>
+    <string name="tv_player_stall_last">Travadas: %1$d sozinhas, %2$d ao pular. Última: %3$s</string>
 </resources>

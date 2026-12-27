@@ -13,14 +13,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -67,7 +64,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
@@ -383,23 +379,12 @@ fun TvImmersiveBackdrop(art: TvBackdropArt?, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize().background(TvColors.Background)) {
         Crossfade(
             targetState = art,
-            animationSpec = tween(900),
+            animationSpec = tween(600),
             label = "tv-backdrop",
             modifier = Modifier.fillMaxSize()
         ) { shown ->
             if (shown?.artwork != null) {
-                // A slow push-in, like a camera, keeps the big picture alive.
-                val zoom = remember { Animatable(1f) }
-                LaunchedEffect(Unit) { zoom.animateTo(1.09f, tween(11_000, easing = LinearEasing)) }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoom.value
-                            scaleY = zoom.value
-                            transformOrigin = TransformOrigin(0.8f, 0.3f)
-                        }
-                ) {
+                Box(Modifier.fillMaxSize()) {
                     AsyncImage(
                         model = shown.artwork,
                         contentDescription = null,
@@ -642,17 +627,17 @@ fun TvTitleCard(
 ) {
     val live = title.kind == TvKind.LIVE
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    // Read only while drawing: a card that grows must not lay out or compose anything again.
+    val scale = animateFloatAsState(
         targetValue = if (focused) 1.18f else 1f,
         animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
         label = "tv-card-scale",
     )
-    val presence by animateFloatAsState(
-        targetValue = if (dimmed && !focused) 0.5f else 1f,
+    val shade = animateFloatAsState(
+        targetValue = if (dimmed && !focused) 0.45f else 0f,
         animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "tv-card-presence",
+        label = "tv-card-shade",
     )
-    val glow by animateDpAsState(if (focused) 30.dp else 0.dp, tween(220), label = "tv-card-glow")
     val shape = RoundedCornerShape(12.dp)
     TvFocusTarget(
         onClick = onClick,
@@ -665,10 +650,21 @@ fun TvTitleCard(
         },
         modifier = modifier
             .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
-            .alpha(presence)
-            .shadow(glow, shape, ambientColor = TvColors.Focus, spotColor = TvColors.Focus)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+            .shadow(
+                elevation = if (focused) 14.dp else 0.dp,
+                shape = shape,
+                ambientColor = TvColors.Focus,
+                spotColor = TvColors.Focus,
+            )
             .clip(shape)
+            .drawWithContent {
+                drawContent()
+                if (shade.value > 0f) drawRect(Color.Black, alpha = shade.value)
+            }
             .border(
                 width = if (focused) 4.dp else 1.dp,
                 brush = if (focused) CARD_LIGHT else CARD_EDGE,

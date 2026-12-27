@@ -36,7 +36,7 @@ class M3UApplication : Application(), Configuration.Provider, ImageLoaderFactory
 
     /** Pictures get a small share of the memory: the video needs the rest. */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.10).build() }
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.18).build() }
         .diskCache {
             DiskCache.Builder()
                 .directory(cacheDir.resolve("pictures"))

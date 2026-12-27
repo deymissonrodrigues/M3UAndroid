@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.MediaExtractorCompat
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.RenderersFactory
 import com.m3u.data.service.PlaybackMeter
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -632,6 +633,8 @@ class PlayerManagerImpl @Inject constructor(
                 .build()
             setAudioAttributes(attributes, true)
             playWhenReady = true
+            // Landing on a nearby key frame spares decoding everything up to the exact spot.
+            setSeekParameters(SeekParameters(2_000_000, 2_000_000))
             addListener(listener)
         }
 
@@ -715,6 +718,8 @@ class PlayerManagerImpl @Inject constructor(
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(60_000, 120_000, 2_500, 8_000)
             .setTargetBufferBytes(share.toInt())
+            // What was just seen stays, so going back a little needs nothing from the server.
+            .setBackBuffer(15_000, true)
             .build()
     }
 

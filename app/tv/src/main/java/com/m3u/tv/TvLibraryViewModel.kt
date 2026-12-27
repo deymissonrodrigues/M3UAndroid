@@ -43,7 +43,6 @@ import com.m3u.data.repository.playlist.PlaylistRepository
 import com.m3u.data.service.MediaCommand
 import com.m3u.data.service.PlayerManager
 import com.m3u.data.worker.SubscriptionWorker
-import coil.imageLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
@@ -613,8 +612,6 @@ class TvLibraryViewModel @Inject constructor(
         viewModelScope.launch {
             _playback.map { it != null && !it.preview }.distinctUntilChanged().collect { watching ->
                 PlaylistImportProgress.setWatching(watching)
-                // The posters of the menus are not needed again until the film is over.
-                if (watching) context.imageLoader.memoryCache?.clear()
             }
         }
     }

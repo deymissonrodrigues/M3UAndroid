@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.m3u.data.service.PlaybackMeter
@@ -126,7 +127,11 @@ private const val INTRO_LENGTH = 60_000L
 private const val INTRO_WINDOW = 8 * 60_000L
 private const val INTRO_SETTLE = 20
 private val INTRO_RANGE = 5_000L..240_000L
-private const val SCRUB_COMMIT = 600L
+private const val SCRUB_COMMIT = 220L
+private const val SCRUB_HELD = 1_500L
+
+/** Shorter waits, such as the ones after a jump, pass without a message. */
+private const val STALL_PATIENCE = 800L
 private const val SCRUB_LINGER = 1_400L
 
 /** Holding the arrow repeats about twenty times a second; one jump in four keeps it readable. */
@@ -202,7 +207,20 @@ fun TvPlayerScreen(
     var decoder by remember { mutableStateOf<String?>(null) }
     var started by remember(sourceKey) { mutableStateOf(false) }
     LaunchedEffect(isPlaying) { if (isPlaying) started = true }
-    val stalled = opening && started
+    var held by remember { mutableStateOf(false) }
+    var jumpedAt by remember(sourceKey) { mutableLongStateOf(0L) }
+    var waiting by remember(sourceKey) { mutableStateOf(true) }
+    LaunchedEffect(opening, sourceKey) {
+        if (opening && started) delay(STALL_PATIENCE)
+        waiting = opening
+    }
+    val stalled = opening && waiting && started
+    // Kept for the controls, where there is time to read it or take a photo.
+    var stallsAlone by remember(playback.title.key) { mutableIntStateOf(0) }
+    var stallsJump by remember(playback.title.key) { mutableIntStateOf(0) }
+    var lastStall by remember(playback.title.key) { mutableStateOf<String?>(null) }
+    val measures = stringResource(string.tv_player_stall, speed, ahead / 1000f, freeMemory)
+    val latestMeasures by rememberUpdatedState(measures)
     DisposableEffect(player) {
         val source = player as? ExoPlayer
         val listener = object : AnalyticsListener {
@@ -221,6 +239,7 @@ fun TvPlayerScreen(
     }
     LaunchedEffect(stalled) {
         if (!stalled) return@LaunchedEffect
+        if (System.currentTimeMillis() - jumpedAt < 4_000) stallsJump++ else stallsAlone++
         val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val since = System.nanoTime()
         val before = PlaybackMeter.bytes.get()
@@ -231,6 +250,8 @@ fun TvPlayerScreen(
             ahead = player?.totalBufferedDuration ?: 0L
             freeMemory = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
                 .availMem.let { (it / (1024 * 1024)).toInt() }
+            withFrameNanos { }
+            lastStall = "$latestMeasures · ${seconds.toInt()} s"
         }
     }
     // What was chosen for this series or film is what it opens with the next time.
@@ -331,9 +352,11 @@ fun TvPlayerScreen(
             controls = false
         }
     }
-    LaunchedEffect(pending) {
+    LaunchedEffect(pending, held) {
         val target = pending ?: return@LaunchedEffect
-        delay(SCRUB_COMMIT)
+        // The release of the arrow decides; the long wait only covers a release that got lost.
+        delay(if (held) SCRUB_HELD else SCRUB_COMMIT)
+        jumpedAt = System.currentTimeMillis()
         player?.seekTo(target)
         position = target
         pending = null
@@ -387,8 +410,11 @@ fun TvPlayerScreen(
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) {
+                    held = false
                     return@onPreviewKeyEvent false
                 }
+                held = event.key == Key.DirectionLeft || event.key == Key.DirectionRight ||
+                    event.key == Key.MediaRewind || event.key == Key.MediaFastForward
                 val repeats = event.nativeKeyEvent.repeatCount
                 when (event.key) {
                     Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
@@ -428,7 +454,7 @@ fun TvPlayerScreen(
         }
         // The picture steps back while the buttons are up.
         AnimatedVisibility(
-            visible = controls && !opening,
+            visible = controls && !(opening && waiting),
             enter = fadeIn(tween(320)),
             exit = fadeOut(tween(320)),
         ) {
@@ -437,7 +463,7 @@ fun TvPlayerScreen(
         if (opening && position <= 0L || opening && player == null) {
             TvImmersiveBackdrop(art)
         }
-        if (opening) {
+        if (opening && waiting) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (controls) 6.dp else 14.dp),
@@ -466,9 +492,7 @@ fun TvPlayerScreen(
                 if (stalled) {
                     // Enough to tell a slow source from a busy TV, in a photo.
                     Text(
-                        text = stringResource(
-                            string.tv_player_stall, speed, ahead / 1000f, freeMemory,
-                        ) + listOfNotNull(
+                        text = measures + listOfNotNull(
                             "${videoSize.width}×${videoSize.height}".takeIf { videoSize.width > 0 },
                             decoder,
                         ).joinToString(" · ", prefix = "\n"),
@@ -569,6 +593,17 @@ fun TvPlayerScreen(
                     fontFamily = TvFonts.Body,
                     maxLines = 1,
                 )
+                lastStall?.let { last ->
+                    Text(
+                        text = stringResource(
+                            string.tv_player_stall_last, stallsAlone, stallsJump, last,
+                        ) + decoder?.let { " · $it" }.orEmpty(),
+                        color = TvColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontFamily = TvFonts.Body,
+                        maxLines = 1,
+                    )
+                }
                 if (live && guide != null) TvGuide(guide.take(2))
                 if (!live) {
                     TvTimeline(

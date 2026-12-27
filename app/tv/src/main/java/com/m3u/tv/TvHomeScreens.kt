@@ -126,32 +126,47 @@ fun TvHomeScreen(
     val favorites = remember(state.live, state.movies, state.series, state.favoriteIds) {
         state.favorites
     }
-    val charts = state.charts.map { chart ->
-        Triple(
-            "$CHART${chart.service}-${chart.series}",
-            stringResource(
-                if (chart.series) string.tv_row_chart_series else string.tv_row_chart_movies,
-                chart.service,
-            ),
-            chart.titles,
+    val chartNames = state.charts.map { chart ->
+        stringResource(
+            if (chart.series) string.tv_row_chart_series else string.tv_row_chart_movies,
+            chart.service,
         )
     }
-    val rows = (listOf(
-        Triple("latest-movies", stringResource(string.tv_row_latest_movies), state.latestMovies),
-        Triple(RECENT, stringResource(string.tv_row_recent), state.recent),
-        Triple("latest-series", stringResource(string.tv_row_latest_series), state.latestSeries),
-    ) + charts + listOf(
-        Triple("trending", stringResource(string.tv_row_trending), state.trending),
-        Triple("local", stringResource(string.tv_row_local), state.local),
-        Triple("favorites", stringResource(string.tv_row_favorites), favorites),
-        // A list without dates still deserves a home.
-        Triple(
-            "movies",
-            stringResource(string.tv_nav_movies),
-            if (state.latestMovies.isEmpty()) state.movies.take(40) else emptyList(),
-        ),
-        Triple("live", stringResource(string.tv_nav_live), state.live.take(40)),
-    )).filter { it.third.isNotEmpty() }
+    val names = listOf(
+        stringResource(string.tv_row_latest_movies),
+        stringResource(string.tv_row_recent),
+        stringResource(string.tv_row_latest_series),
+        stringResource(string.tv_row_trending),
+        stringResource(string.tv_row_local),
+        stringResource(string.tv_row_favorites),
+        stringResource(string.tv_nav_movies),
+        stringResource(string.tv_nav_live),
+    )
+    // Moving the focus composes this screen again; the rows only change with the library.
+    val rows = remember(
+        state.latestMovies, state.recent, state.latestSeries, state.charts, state.trending,
+        state.local, favorites, state.movies, state.live, chartNames, names,
+    ) {
+        val charts = state.charts.mapIndexed { index, chart ->
+            Triple("$CHART${chart.service}-${chart.series}", chartNames[index], chart.titles)
+        }
+        (listOf(
+            Triple("latest-movies", names[0], state.latestMovies),
+            Triple(RECENT, names[1], state.recent),
+            Triple("latest-series", names[2], state.latestSeries),
+        ) + charts + listOf(
+            Triple("trending", names[3], state.trending),
+            Triple("local", names[4], state.local),
+            Triple("favorites", names[5], favorites),
+            // A list without dates still deserves a home.
+            Triple(
+                "movies",
+                names[6],
+                if (state.latestMovies.isEmpty()) state.movies.take(40) else emptyList(),
+            ),
+            Triple("live", names[7], state.live.take(40)),
+        )).filter { it.third.isNotEmpty() }
+    }
 
     if (!state.homeReady || rows.isEmpty()) {
         TvWaiting(state)

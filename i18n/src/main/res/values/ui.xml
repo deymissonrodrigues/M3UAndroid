@@ -269,4 +269,5 @@
     <string name="tv_update_none">You already have the newest version.</string>
     <string name="tv_update_unknown">Could not check right now.</string>
     <string name="tv_player_stall">Arriving: %1$.1f Mbps · Ahead: %2$.0f s · Free memory: %3$d MB</string>
+    <string name="tv_player_stall_last">Stops: %1$d alone, %2$d after a jump. Last: %3$s</string>
 </resources>
