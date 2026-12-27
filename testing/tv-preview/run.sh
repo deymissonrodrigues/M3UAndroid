@@ -9,6 +9,9 @@ adb shell cmd locale set-app-locales com.m3u.tv --locales pt-BR
 adb logcat -c
 adb shell am start -W -n com.m3u.tv/.MainActivity
 sleep 12; shot entrar
+if ! adb shell dumpsys activity activities | grep -q "ResumedActivity.*com.m3u.tv"; then
+  adb logcat -d -b crash > "$OUT/crash.txt"; exit 0
+fi
 adb shell input text "10.0.2.2:8080"; sleep 1; key DPAD_DOWN
 adb shell input text teste; sleep 1; key DPAD_DOWN
 adb shell input text errada; sleep 1; key DPAD_DOWN; key DPAD_CENTER; sleep 5; shot senha-errada

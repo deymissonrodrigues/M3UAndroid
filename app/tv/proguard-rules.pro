@@ -55,3 +55,9 @@
 -dontwarn org.apache.logging.log4j.message.MessageFactory
 -dontwarn org.apache.logging.log4j.spi.ExtendedLogger
 -dontwarn org.apache.logging.log4j.spi.ExtendedLoggerWrapper
+
+
+# Netty creates its channels by reflection and looks fields up by name. Shrinking them made the
+# release build crash as soon as the remote-control server started.
+-keep class io.netty.** { *; }
+-dontwarn io.netty.**

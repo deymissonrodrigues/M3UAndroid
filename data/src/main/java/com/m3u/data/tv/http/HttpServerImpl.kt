@@ -38,7 +38,10 @@ internal class HttpServerImpl @Inject constructor(
                 playlists.apply(this)
                 remotes.apply(this)
             }
-        }.apply { start(wait = false) }
+        }.let { candidate ->
+            // Pairing with a phone is optional: a busy port must not take the whole app down.
+            runCatching { candidate.start(wait = false) }.getOrNull()
+        }
     }
 
     override fun stop() {
