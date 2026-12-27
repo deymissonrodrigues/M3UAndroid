@@ -230,7 +230,10 @@ fun App(
             }
         }
 
-        remoteControlCode?.let { code ->
+        // The phone pairing code only matters while setting things up, never over a film.
+        val settingUp = playback == null && opened == null &&
+            (library.hasPlaylists == false || destination == TvDestination.Settings)
+        remoteControlCode?.takeIf { settingUp }?.let { code ->
             val displayCode = code.toString().padStart(6, '0')
             val spokenCode = displayCode.toCharArray().joinToString(separator = " ")
             val pairingCodeDescription =
@@ -242,7 +245,7 @@ fun App(
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.BottomEnd)
                     .padding(24.dp)
                     .background(TvColors.Surface.copy(alpha = 0.86f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp)
