@@ -287,4 +287,12 @@
     <string name="tv_speed_same">Mais conexões não aumentaram a velocidade. O limite é do servidor ou do seu plano.</string>
     <string name="tv_speed_limited">O servidor não manteve todas as conexões abertas. Seu plano pode não aceitar mais de uma.</string>
     <string name="tv_speed_back">Continuar o filme</string>
+    <string name="tv_voice_title">Voz e imagem</string>
+    <string name="tv_voice_waits">Imagem atrasada em %1$d ms</string>
+    <string name="tv_voice_ahead">Imagem adiantada em %1$d ms</string>
+    <string name="tv_voice_none">Sem ajuste</string>
+    <string name="tv_voice_late">A voz sai depois da boca</string>
+    <string name="tv_voice_early">A voz sai antes da boca</string>
+    <string name="tv_voice_reset">Voltar ao normal</string>
+    <string name="tv_voice_dropped">quadros pulados: %1$d</string>
 </resources>
