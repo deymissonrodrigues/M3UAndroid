@@ -14,11 +14,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
@@ -69,6 +67,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -79,6 +78,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -404,7 +406,12 @@ fun TvImmersiveBackdrop(art: TvBackdropArt?, modifier: Modifier = Modifier) {
                 // Decoded tiny on purpose: enlarging it blurs away the lettering of the poster.
                 AsyncImage(
                     model = remember(shown.poster) {
-                        ImageRequest.Builder(context).data(shown.poster).size(24).build()
+                        ImageRequest.Builder(context)
+                            .data(shown.poster)
+                            .size(24)
+                            // Under a key of its own, or it takes the place of the card's cover.
+                            .memoryCacheKey("wash:${shown.poster}")
+                            .build()
                     },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -615,6 +622,14 @@ private val CARD_LIGHT =
     Brush.linearGradient(listOf(Color(0xFFFFF3D0), TvColors.Focus, Color(0xFFFF8F3C), Color(0xFFFFF3D0)))
 private val CARD_EDGE = SolidColor(Color.White.copy(alpha = 0.08f))
 
+/** Not a state on purpose: it is only looked at when the card is opened. */
+private class TvCardPlace {
+    var coordinates: LayoutCoordinates? = null
+
+    fun bounds(): Rect? = coordinates?.takeIf { it.isAttached }
+        ?.let { it.findRootCoordinates().localBoundingBoxOf(it, clipBounds = false) }
+}
+
 @Composable
 fun TvTitleCard(
     title: TvTitle,
@@ -632,8 +647,8 @@ fun TvTitleCard(
     var focused by remember { mutableStateOf(false) }
     // Read only while drawing: a card that grows must not lay out or compose anything again.
     val scale = animateFloatAsState(
-        targetValue = if (focused) 1.18f else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
+        targetValue = if (focused) FOCUS_SCALE else 1f,
+        animationSpec = FocusSpring,
         label = "tv-card-scale",
     )
     val shade = animateFloatAsState(
@@ -642,8 +657,12 @@ fun TvTitleCard(
         label = "tv-card-shade",
     )
     val shape = RoundedCornerShape(12.dp)
+    val place = remember { TvCardPlace() }
     TvFocusTarget(
-        onClick = onClick,
+        onClick = {
+            if (!live) place.bounds()?.let { TvPosterFlight.leave(title.key, it) }
+            onClick()
+        },
         onLongClick = onLongClick,
         label = title.name,
         focusRequester = focusRequester,
@@ -657,12 +676,8 @@ fun TvTitleCard(
                 scaleX = scale.value
                 scaleY = scale.value
             }
-            .shadow(
-                elevation = if (focused) 14.dp else 0.dp,
-                shape = shape,
-                ambientColor = TvColors.Focus,
-                spotColor = TvColors.Focus,
-            )
+            .onPlaced { place.coordinates = it }
+            .tvFocusShadow(focused, shape)
             .clip(shape)
             .drawWithContent {
                 drawContent()

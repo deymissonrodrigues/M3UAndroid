@@ -38,6 +38,7 @@ import androidx.media3.ui.SubtitleView
 import com.m3u.data.repository.discover.ContentEpisode
 import com.m3u.data.repository.discover.GuideEntry
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -138,6 +139,7 @@ private const val SCRUB_HELD = 1_500L
 /** Shorter waits, such as the ones after a jump, pass without a message. */
 private const val STALL_PATIENCE = 800L
 private const val SCRUB_LINGER = 1_400L
+private const val FIRST_FRAME_PATIENCE = 800L
 
 /** Holding the arrow repeats about twenty times a second; one jump in four keeps it readable. */
 private const val SCRUB_EVERY = 4
@@ -235,6 +237,30 @@ fun TvPlayerScreen(
         waiting = opening
     }
     val stalled = opening && waiting && started
+    // The artwork stays until there is a picture to fade into, so no black screen in between.
+    val unseen = opening && (position <= 0L || player == null)
+    var rendered by remember(sourceKey) { mutableStateOf(false) }
+    var covered by remember(sourceKey) { mutableStateOf(unseen) }
+    DisposableEffect(player, sourceKey) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                rendered = true
+            }
+        }
+        player?.addListener(listener)
+        onDispose { player?.removeListener(listener) }
+    }
+    LaunchedEffect(sourceKey, unseen, rendered, failed, playbackState) {
+        when {
+            rendered || failed -> covered = false
+            unseen -> covered = true
+            playbackState == Player.STATE_READY -> {
+                // Radio has no picture at all.
+                delay(FIRST_FRAME_PATIENCE)
+                covered = false
+            }
+        }
+    }
     // Kept for the controls, where there is time to read it or take a photo.
     var stallsAlone by remember(playback.title.key) { mutableIntStateOf(0) }
     var stallsJump by remember(playback.title.key) { mutableIntStateOf(0) }
@@ -494,7 +520,11 @@ fun TvPlayerScreen(
         ) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
         }
-        if (opening && position <= 0L || opening && player == null) {
+        AnimatedVisibility(
+            visible = covered,
+            enter = EnterTransition.None,
+            exit = fadeOut(tween(350)),
+        ) {
             TvImmersiveBackdrop(art)
         }
         if (opening && waiting) {
