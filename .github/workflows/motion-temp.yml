@@ -20,7 +20,7 @@ jobs:
       - name: APK
         run: |
           mkdir -p /tmp/telas
-          git clone -q -b previa-animacoes-novo --depth 1 https://github.com/${{ github.repository }} /tmp/n && cp /tmp/n/t.apk /tmp/t.apk
+          ./gradlew :app:tv:assembleRelease && cp app/tv/build/outputs/published-apk/release/*.apk /tmp/t.apk
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Emulador
         run: |

@@ -27,6 +27,6 @@ grep -q player_api /tmp/server.log || exit 1
 sleep 25; adb shell am force-stop com.m3u.tv; adb shell am start -W -n com.m3u.tv/.MainActivity; sleep 8; shot inicio
 key DPAD_UP; key DPAD_RIGHT DPAD_RIGHT DPAD_RIGHT DPAD_CENTER; sleep 3; key DPAD_DOWN DPAD_RIGHT; sleep 1; shot series
 rec serie 10; key DPAD_CENTER; for i in 1 2 3 4 5 6; do shot serie$i; sleep 0.5; done; endrec serie; shot serie-pronta
-key DPAD_DOWN; sleep 1; shot serie-foco1; key DPAD_DOWN; sleep 2; shot serie-foco2; key BACK; sleep 2; shot voltou-series
+key DPAD_DOWN; sleep 1; shot serie-foco1; key DPAD_DOWN; sleep 2; shot serie-foco2; key DPAD_UP DPAD_UP; sleep 1; shot serie-subiu; key BACK; sleep 2; shot voltou-series
 adb logcat -d -b crash > "$OUT/crash.txt"
 exit 0
