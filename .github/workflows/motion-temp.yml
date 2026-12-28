@@ -7,20 +7,21 @@ permissions:
 jobs:
   telas:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: { versao: [ antes, novo ] }
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
       - uses: actions/setup-java@v5
         with: { java-version: 17, distribution: zulu }
       - uses: gradle/actions/setup-gradle@v4
-      - name: Compilar
+      - name: APK
         run: |
-          set -o pipefail
           mkdir -p /tmp/telas
-          ./gradlew :app:tv:testDebugUnitTest :app:tv:assembleRelease --continue 2>&1 | tail -150 | tee /tmp/telas/build.txt
-          cp app/tv/build/outputs/published-apk/release/*.apk /tmp/novo.apk
-          gh release download tv -p tv.apk -O /tmp/antes.apk
+          if [ "${{ matrix.versao }}" = antes ]; then gh release download tv -p tv.apk -O /tmp/t.apk
+          else ./gradlew :app:tv:assembleRelease && cp app/tv/build/outputs/published-apk/release/*.apk /tmp/t.apk; fi
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Emulador
         run: |
@@ -29,6 +30,7 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core > /dev/null
           FILLER=800 nohup python3 testing/tv-preview/server.py > /tmp/server.log 2>&1 &
       - uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 15
         with:
           api-level: 34
           target: android-tv
@@ -36,11 +38,12 @@ jobs:
           profile: tv_1080p
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash testing/tv-preview/motion.sh /tmp/telas/antes /tmp/antes.apk; bash testing/tv-preview/motion.sh /tmp/telas/novo /tmp/novo.apk
+          script: timeout 400 bash testing/tv-preview/motion.sh /tmp/telas /tmp/t.apk
       - name: Guardar
         if: always()
         run: |
           cd /tmp/telas; cp /tmp/server.log . || true
-          git init -q -b previa-animacoes . && git add -A
+          B=previa-animacoes-${{ matrix.versao }}
+          git init -q -b $B . && git add -A
           git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Telas ${GITHUB_SHA::7}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previa-animacoes
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" $B
