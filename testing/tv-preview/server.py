@@ -80,6 +80,7 @@ class Handler(BaseHTTPRequestHandler):
         try: self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError): pass
     def do_GET(self):
+        if '_info' in self.path: time.sleep(4)
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/player_api.php":
             if (q.get("username"), q.get("password")) != ("teste", "teste"):

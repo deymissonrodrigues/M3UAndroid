@@ -24,16 +24,9 @@ for try in 1 2 3; do
   shot login-falhou$try
 done
 grep -q player_api /tmp/server.log || exit 1
-sleep 40; shot inicio
-key DPAD_DOWN; sleep 3; reset
-key DPAD_RIGHT DPAD_RIGHT DPAD_RIGHT DPAD_RIGHT DPAD_RIGHT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_RIGHT DPAD_RIGHT; stats foco-inicio; shot inicio-foco
-key BACK; sleep 2; key DPAD_UP; sleep 1; key DPAD_RIGHT DPAD_RIGHT DPAD_CENTER; sleep 3; shot filmes
-key DPAD_DOWN DPAD_RIGHT; sleep 2; reset
-key DPAD_RIGHT DPAD_RIGHT DPAD_DOWN DPAD_LEFT DPAD_RIGHT DPAD_UP DPAD_DOWN; stats foco-grade; shot filmes-foco
-reset; rec detalhes 7; key DPAD_CENTER; sleep 3; shot detalhes; endrec detalhes; stats detalhes
-rec video 12; key DPAD_CENTER; endrec video; shot video
-key BACK; sleep 1; key BACK; sleep 3; shot voltou-detalhes; key BACK; sleep 2; shot voltou-grade
-key BACK; sleep 2; key BACK; sleep 1; key DPAD_RIGHT DPAD_RIGHT DPAD_RIGHT DPAD_CENTER; sleep 3; key DPAD_DOWN DPAD_RIGHT; sleep 1; shot series
-rec serie 6; key DPAD_CENTER; endrec serie; shot serie
+sleep 25; adb shell am force-stop com.m3u.tv; adb shell am start -W -n com.m3u.tv/.MainActivity; sleep 8; shot inicio
+key DPAD_UP; key DPAD_RIGHT DPAD_RIGHT DPAD_RIGHT DPAD_CENTER; sleep 3; key DPAD_DOWN DPAD_RIGHT; sleep 1; shot series
+rec serie 10; key DPAD_CENTER; for i in 1 2 3 4 5 6; do shot serie$i; sleep 0.5; done; endrec serie; shot serie-pronta
+key DPAD_DOWN; sleep 1; shot serie-foco1; key DPAD_DOWN; sleep 2; shot serie-foco2; key BACK; sleep 2; shot voltou-series
 adb logcat -d -b crash > "$OUT/crash.txt"
 exit 0
