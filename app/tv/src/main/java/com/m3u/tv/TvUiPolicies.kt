@@ -297,3 +297,29 @@ internal fun extensionPluginActionAvailability(
     exportDiagnostics = installed && hasExtensionId,
     clearData = canClearData,
 )
+
+/**
+ * Where each connection starts reading. Rounds of 1, 2 and 4 connections never share a part of
+ * the film, so no answer comes from what the server kept from the round before.
+ */
+internal fun tvSpeedOffsets(connections: Int, totalBytes: Long?): List<Long> {
+    val step = totalBytes?.let { it / 9 } ?: 20_000_000L
+    return List(connections) { index -> (connections + index) * step }
+}
+
+internal enum class TvSpeedVerdict { NOTHING, REFUSED, ENOUGH, FASTER, SAME }
+
+/** What a finished test means. A small lead is only chance, so it does not count as faster. */
+internal fun tvSpeedVerdict(test: TvSpeedTest): TvSpeedVerdict {
+    val single = test.lines.firstOrNull { it.connections == 1 }?.mbps ?: 0f
+    val shared = test.lines.filter { it.connections > 1 }
+    val best = shared.maxOfOrNull { it.mbps ?: 0f } ?: 0f
+    return when {
+        // The server gave up on the very first connection, so there is nothing to compare.
+        shared.all { it.skipped } -> TvSpeedVerdict.NOTHING
+        test.needed != null && single >= test.needed * 1.15f -> TvSpeedVerdict.ENOUGH
+        best > single * 1.25f -> TvSpeedVerdict.FASTER
+        shared.any { !it.skipped && it.delivering < it.connections } -> TvSpeedVerdict.REFUSED
+        else -> TvSpeedVerdict.SAME
+    }
+}
