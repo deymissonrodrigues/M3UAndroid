@@ -1,0 +1,150 @@
+> Task :business:playlist-configuration:kspReleaseKotlin
+> Task :business:playlist-configuration:compileReleaseKotlin
+> Task :business:channel:compileReleaseKotlin
+> Task :business:playlist-configuration:compileReleaseJavaWithJavac
+> Task :business:playlist-configuration:transformReleaseClassesWithAsm
+> Task :business:playlist-configuration:mergeReleaseGeneratedProguardFiles
+> Task :business:playlist-configuration:exportReleaseConsumerProguardFiles
+> Task :data:mergeReleaseGeneratedProguardFiles
+> Task :data:exportReleaseConsumerProguardFiles
+> Task :business:channel:compileReleaseJavaWithJavac
+> Task :business:favorite:bundleLibCompileToJarRelease
+> Task :business:foryou:bundleLibCompileToJarRelease
+> Task :app:tv:kspDebugKotlin
+> Task :business:playlist:bundleLibCompileToJarRelease
+> Task :business:channel:transformReleaseClassesWithAsm
+> Task :business:channel:mergeReleaseGeneratedProguardFiles
+> Task :business:playlist-configuration:bundleLibCompileToJarRelease
+> Task :business:channel:exportReleaseConsumerProguardFiles
+> Task :business:channel:bundleLibCompileToJarRelease
+> Task :business:setting:bundleLibCompileToJarRelease
+> Task :business:foryou:bundleLibRuntimeToJarRelease
+> Task :business:favorite:bundleLibRuntimeToJarRelease
+> Task :business:setting:bundleLibRuntimeToJarRelease
+> Task :business:playlist:bundleLibRuntimeToJarRelease
+> Task :business:channel:bundleLibRuntimeToJarRelease
+> Task :business:playlist-configuration:bundleLibRuntimeToJarRelease
+> Task :business:channel:processReleaseJavaRes
+> Task :business:favorite:processReleaseJavaRes
+> Task :business:foryou:processReleaseJavaRes
+> Task :business:playlist:processReleaseJavaRes
+> Task :business:playlist-configuration:processReleaseJavaRes
+> Task :business:setting:processReleaseJavaRes
+> Task :data:createFullJarRelease
+> Task :business:channel:createFullJarRelease
+> Task :business:channel:generateReleaseLintModel
+> Task :business:favorite:createFullJarRelease
+> Task :business:favorite:generateReleaseLintModel
+> Task :business:foryou:createFullJarRelease
+> Task :business:foryou:generateReleaseLintModel
+> Task :business:playlist:createFullJarRelease
+> Task :business:playlist:generateReleaseLintModel
+> Task :business:playlist-configuration:createFullJarRelease
+> Task :business:playlist-configuration:generateReleaseLintModel
+> Task :business:setting:createFullJarRelease
+> Task :business:setting:generateReleaseLintModel
+> Task :business:foryou:extractReleaseAnnotations
+> Task :business:foryou:mergeReleaseConsumerProguardFiles
+> Task :business:foryou:mergeReleaseJavaResource
+> Task :business:foryou:syncReleaseLibJars
+> Task :business:foryou:bundleReleaseLocalLintAar
+> Task :business:favorite:extractReleaseAnnotations
+> Task :business:favorite:mergeReleaseConsumerProguardFiles
+> Task :business:favorite:mergeReleaseJavaResource
+> Task :business:favorite:syncReleaseLibJars
+> Task :business:favorite:bundleReleaseLocalLintAar
+> Task :business:setting:extractReleaseAnnotations
+> Task :business:setting:mergeReleaseConsumerProguardFiles
+> Task :business:setting:mergeReleaseJavaResource
+> Task :business:setting:syncReleaseLibJars
+> Task :business:setting:bundleReleaseLocalLintAar
+> Task :business:playlist:extractReleaseAnnotations
+> Task :business:playlist:mergeReleaseConsumerProguardFiles
+> Task :business:playlist:mergeReleaseJavaResource
+> Task :business:playlist:syncReleaseLibJars
+> Task :business:playlist:bundleReleaseLocalLintAar
+> Task :business:channel:extractReleaseAnnotations
+> Task :business:channel:mergeReleaseConsumerProguardFiles
+> Task :business:channel:mergeReleaseJavaResource
+> Task :business:channel:syncReleaseLibJars
+> Task :business:channel:bundleReleaseLocalLintAar
+> Task :business:playlist-configuration:extractReleaseAnnotations
+> Task :business:playlist-configuration:mergeReleaseConsumerProguardFiles
+> Task :business:playlist-configuration:mergeReleaseJavaResource
+> Task :business:playlist-configuration:syncReleaseLibJars
+> Task :business:playlist-configuration:bundleReleaseLocalLintAar
+> Task :data:mergeReleaseConsumerProguardFiles
+> Task :data:syncReleaseLibJars
+> Task :data:bundleReleaseLocalLintAar
+> Task :business:channel:lintVitalAnalyzeRelease
+> Task :app:tv:kspReleaseKotlin
+> Task :business:favorite:lintVitalAnalyzeRelease
+> Task :business:foryou:lintVitalAnalyzeRelease
+> Task :business:playlist:lintVitalAnalyzeRelease
+> Task :business:playlist-configuration:lintVitalAnalyzeRelease
+> Task :app:tv:compileDebugKotlin
+w: file:///home/runner/work/M3UAndroid/M3UAndroid/app/tv/src/main/java/com/m3u/tv/TvHomeScreens.kt:257:30 Condition is always 'true'.
+w: file:///home/runner/work/M3UAndroid/M3UAndroid/app/tv/src/main/java/com/m3u/tv/TvHomeScreens.kt:288:28 Condition is always 'true'.
+w: file:///home/runner/work/M3UAndroid/M3UAndroid/app/tv/src/main/java/com/m3u/tv/TvPlayerScreen.kt:571:23 Condition is always 'true'.
+
+> Task :business:setting:lintVitalAnalyzeRelease
+> Task :app:tv:processDebugJavaRes
+> Task :business:channel:generateReleaseLintVitalModel
+> Task :business:favorite:generateReleaseLintVitalModel
+> Task :business:foryou:generateReleaseLintVitalModel
+> Task :business:playlist:generateReleaseLintVitalModel
+> Task :business:playlist-configuration:generateReleaseLintVitalModel
+> Task :business:setting:generateReleaseLintVitalModel
+
+> Task :app:tv:compileReleaseKotlin
+w: file:///home/runner/work/M3UAndroid/M3UAndroid/app/tv/src/main/java/com/m3u/tv/TvHomeScreens.kt:257:30 Condition is always 'true'.
+w: file:///home/runner/work/M3UAndroid/M3UAndroid/app/tv/src/main/java/com/m3u/tv/TvHomeScreens.kt:288:28 Condition is always 'true'.
+w: file:///home/runner/work/M3UAndroid/M3UAndroid/app/tv/src/main/java/com/m3u/tv/TvPlayerScreen.kt:571:23 Condition is always 'true'.
+
+> Task :app:tv:processReleaseJavaRes
+> Task :app:tv:compileReleaseJavaWithJavac
+> Task :app:tv:hiltSyncRelease
+> Task :app:tv:compileDebugJavaWithJavac
+> Task :app:tv:hiltSyncDebug
+> Task :app:tv:mergeReleaseJavaResource
+> Task :app:tv:hiltAggregateDepsDebug
+> Task :app:tv:hiltAggregateDepsRelease
+> Task :app:tv:generateReleaseLintVitalReportModel
+> Task :app:tv:hiltJavaCompileDebug
+> Task :app:tv:hiltJavaCompileRelease
+> Task :app:tv:bundleDebugClassesToCompileJar
+> Task :app:tv:kspDebugUnitTestKotlin SKIPPED
+> Task :app:tv:transformReleaseClassesWithAsm
+> Task :app:tv:transformDebugClassesWithAsm
+> Task :app:tv:bundleDebugClassesToRuntimeJar
+> Task :app:tv:mergeReleaseGeneratedProguardFiles
+> Task :app:tv:compileDebugUnitTestKotlin
+> Task :app:tv:processDebugUnitTestJavaRes
+> Task :app:tv:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:tv:hiltSyncDebugUnitTest
+> Task :app:tv:hiltAggregateDepsDebugUnitTest
+> Task :app:tv:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :app:tv:transformDebugUnitTestClassesWithAsm
+> Task :app:tv:expandReleaseArtProfileWildcards
+> Task :app:tv:produceReleaseComposeMapping
+> Task :app:tv:reportReleaseComposeMappingErrors
+> Task :app:tv:testDebugUnitTest
+> Task :app:tv:lintVitalAnalyzeRelease
+> Task :app:tv:lintVitalReportRelease
+> Task :app:tv:lintVitalRelease
+> Task :app:tv:minifyReleaseWithR8
+> Task :app:tv:convertShrunkResourcesToBinaryRelease
+> Task :app:tv:optimizeReleaseResources
+> Task :app:tv:mergeReleaseComposeMapping
+> Task :app:tv:compileReleaseArtProfile
+> Task :app:tv:packageRelease
+> Task :app:tv:assembleRelease
+> Task :app:tv:createReleaseApkListingFileRedirect
+> Task :app:tv:copyReleasePublishedApks
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1798489783815.json
+
+[Incubating] Problems report is available at: file:///home/runner/work/M3UAndroid/M3UAndroid/build/reports/problems/problems-report.html
+
+BUILD SUCCESSFUL in 12m 17s
+663 actionable tasks: 663 executed
+Configuration cache entry stored.
