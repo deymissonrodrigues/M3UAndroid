@@ -81,6 +81,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -99,6 +100,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.m3u.data.repository.discover.WeatherReport
+import com.m3u.i18n.R.plurals
 import com.m3u.i18n.R.string
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -985,7 +987,15 @@ fun TvSpeedPanel(test: TvSpeedTest, onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TvSpeedText(line.name, TvColors.TextSecondary, Modifier.width(130.dp))
+                TvSpeedText(
+                    pluralStringResource(
+                        plurals.tv_speed_connections,
+                        line.connections,
+                        line.connections,
+                    ),
+                    TvColors.TextSecondary,
+                    Modifier.width(130.dp),
+                )
                 TvBar(
                     percent = when {
                         line.done -> ((line.mbps ?: 0f) / top * 100).toInt()
@@ -997,24 +1007,32 @@ fun TvSpeedPanel(test: TvSpeedTest, onClose: () -> Unit) {
                 TvSpeedText(
                     text = when {
                         !line.done -> ""
+                        line.skipped -> stringResource(string.tv_speed_skipped)
                         line.mbps == null -> stringResource(string.tv_speed_refused)
+                        line.delivering < line.connections -> stringResource(
+                            string.tv_speed_partial,
+                            line.mbps,
+                            line.delivering,
+                            line.connections,
+                        )
                         else -> stringResource(string.tv_speed_value, line.mbps)
                     },
                     color = TvColors.TextPrimary,
-                    modifier = Modifier.width(96.dp),
+                    modifier = Modifier.width(160.dp),
                 )
             }
         }
         if (!test.running) {
-            val best = test.lines.maxOf { it.mbps ?: 0f }
-            val enough = test.needed != null && best >= test.needed * 1.15f
             TvSpeedText(
-                text = when {
-                    best == 0f -> stringResource(string.tv_speed_none)
-                    enough -> stringResource(string.tv_speed_good, test.chosen.orEmpty())
-                    test.needed == null -> stringResource(string.tv_speed_using, test.chosen.orEmpty())
-                    else -> stringResource(string.tv_speed_slow)
-                },
+                text = stringResource(
+                    when (tvSpeedVerdict(test)) {
+                        TvSpeedVerdict.NOTHING -> string.tv_speed_none
+                        TvSpeedVerdict.REFUSED -> string.tv_speed_limited
+                        TvSpeedVerdict.ENOUGH -> string.tv_speed_enough
+                        TvSpeedVerdict.FASTER -> string.tv_speed_faster
+                        TvSpeedVerdict.SAME -> string.tv_speed_same
+                    }
+                ),
                 color = TvColors.Focus,
             )
         }

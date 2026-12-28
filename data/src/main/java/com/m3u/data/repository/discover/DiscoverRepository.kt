@@ -7,8 +7,15 @@ import com.m3u.data.parser.xtream.XtreamInput
 import com.m3u.data.parser.xtream.XtreamParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -19,9 +26,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeToSequence
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import java.io.File
 import java.util.PriorityQueue
@@ -106,6 +115,12 @@ data class WeatherReport(
 
 /** How fast an address delivers, and the size of the whole file when the server tells it. */
 data class SpeedSample(val mbps: Float, val totalBytes: Long?)
+
+/**
+ * What several connections deliver together. [delivering] is how many of them the server kept
+ * serving until the end, so a refused or dropped one is noticed.
+ */
+data class SharedSpeedSample(val mbps: Float, val delivering: Int, val totalBytes: Long?)
 
 /** A version of this app published for download. */
 data class AppRelease(val code: Int, val name: String, val notes: String?, val sha256: String?)
@@ -489,6 +504,95 @@ class DiscoverRepository @Inject constructor(
         } finally {
             // Closing politely would first read what is left of the film.
             call.cancel()
+        }
+    }
+
+    /**
+     * Reads the same file from every one of [offsets] at once, each on a connection of its own.
+     * They are all measured over the same [millis], after a first second that servers often send
+     * in a burst. Leaving early closes them right away, so they do not hold the account's place.
+     */
+    suspend fun speedTogether(
+        url: String,
+        userAgent: String,
+        offsets: List<Long>,
+        millis: Long,
+    ): SharedSpeedSample = withContext(Dispatchers.IO) {
+        val pool = ConnectionPool()
+        val client = providerClient.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .connectionPool(pool)
+            // HTTP/2 would carry every request over a single connection.
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+        val calls = offsets.map { offset ->
+            client.newCall(
+                Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Range", "bytes=$offset-")
+                    .build()
+            )
+        }
+        try {
+            coroutineScope {
+                // A blocked read ignores cancellation, closing the call is what ends it.
+                val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        calls.forEach { it.cancel() }
+                    }
+                }
+                val responses = calls.map { call ->
+                    async {
+                        runCatching { call.execute() }.getOrNull()?.takeIf { it.isSuccessful }
+                    }
+                }.awaitAll().filterNotNull()
+                val warm = System.nanoTime() + 1_000_000_000L
+                val end = warm + millis * 1_000_000L
+                val timer = launch {
+                    delay(1_000L + millis)
+                    calls.forEach { it.cancel() }
+                }
+                val counts = responses.map { response ->
+                    async {
+                        var counted = 0L
+                        var dropped = false
+                        try {
+                            val stream = response.body?.byteStream()
+                            val buffer = ByteArray(64 * 1024)
+                            while (stream != null && isActive) {
+                                val read = stream.read(buffer)
+                                val now = System.nanoTime()
+                                if (read < 0 || now >= end) break
+                                if (now >= warm) counted += read
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // The timer closes the calls at the end, anything before is the server.
+                            dropped = System.nanoTime() < end
+                        }
+                        counted to (counted > 0 && !dropped)
+                    }
+                }.awaitAll()
+                timer.cancel()
+                closer.cancel()
+                SharedSpeedSample(
+                    mbps = counts.sumOf { it.first } * 8 / 1000f / millis,
+                    delivering = counts.count { it.second },
+                    totalBytes = responses.firstNotNullOfOrNull { response ->
+                        response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                            ?: response.header("Content-Length")?.toLongOrNull()
+                                ?.takeIf { response.code == 200 }
+                    },
+                )
+            }
+        } finally {
+            calls.forEach { it.cancel() }
+            pool.evictAll()
         }
     }
 

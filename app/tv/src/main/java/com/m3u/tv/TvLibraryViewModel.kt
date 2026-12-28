@@ -117,10 +117,17 @@ data class TvAppUpdate(
     val needsPermission: Boolean = false,
 )
 
+/** One round of the test. [mbps] stays null when nothing arrived or the round was [skipped]. */
 @Immutable
-data class TvSpeedLine(val name: String, val agent: String?, val mbps: Float? = null, val done: Boolean = false)
+data class TvSpeedLine(
+    val connections: Int,
+    val mbps: Float? = null,
+    val delivering: Int = 0,
+    val done: Boolean = false,
+    val skipped: Boolean = false,
+)
 
-/** The same film asked for in several ways, one after the other. */
+/** The same film asked for over one and then over more connections at once. */
 @Immutable
 data class TvSpeedTest(
     val lines: List<TvSpeedLine>,
@@ -128,7 +135,6 @@ data class TvSpeedTest(
     val needed: Float? = null,
     val internet: Float? = null,
     val running: Boolean = true,
-    val chosen: String? = null,
 )
 
 enum class TvSyncStage { CHECKING, CONNECTING, CHANNELS, MOVIES, SERIES, SAVING, ORGANIZING }
@@ -951,8 +957,9 @@ class TvLibraryViewModel @Inject constructor(
     }
 
     /**
-     * Some servers are quicker with one player than with another. The film stops meanwhile, since
-     * most accounts allow a single connection, and goes on afterwards with the quickest way.
+     * Tells whether asking for the film over several connections adds up. The film stops
+     * meanwhile, since most accounts allow a single connection. Nothing here changes how films
+     * are played.
      */
     fun testSpeed() {
         val current = _playback.value ?: return
@@ -963,52 +970,45 @@ class TvLibraryViewModel @Inject constructor(
         playJob?.cancel()
         watchJob?.cancel()
         playerManager.release()
-        val lines = listOf(
-            TvSpeedLine(context.getString(com.m3u.i18n.R.string.tv_speed_own), null),
-            TvSpeedLine("Android", System.getProperty("http.agent")),
-            TvSpeedLine("OkHttp", "okhttp/4.12.0"),
-            TvSpeedLine("VLC", "VLC/3.0.20 LibVLC/3.0.20"),
-            TvSpeedLine(context.getString(com.m3u.i18n.R.string.tv_speed_browser), BROWSER_AGENT),
-        )
+        val lines = SPEED_ROUNDS.map { TvSpeedLine(it) }
         _speedTest.value = TvSpeedTest(lines)
         speedJob = viewModelScope.launch {
             val internet = discoverRepository.speed(INTERNET_TEST, null, null, 2_500)
             _speedTest.update { it?.copy(internet = internet?.mbps) }
+            var total: Long? = null
+            var refused = false
             lines.forEachIndexed { index, line ->
-                delay(1_200)
-                // Another part of the film each time, so no answer comes from a warm cache.
-                val sample = discoverRepository.speed(
-                    url = address,
-                    userAgent = line.agent ?: PlaybackMeter.ownAgent(context),
-                    offset = (index + 1) * 40_000_000L,
-                    millis = 4_500,
-                )
-                val needed = sample?.totalBytes?.let { total ->
-                    duration?.let { total * 8f / 1000f / it }
+                val result = if (refused) {
+                    // Insisting after a refusal could get the account blocked.
+                    line.copy(done = true, skipped = true)
+                } else {
+                    // The server takes a moment to notice that the last connections are gone.
+                    delay(3_000)
+                    val sample = discoverRepository.speedTogether(
+                        url = address,
+                        userAgent = PlaybackMeter.userAgent ?: PlaybackMeter.ownAgent(context),
+                        offsets = tvSpeedOffsets(line.connections, total),
+                        millis = 6_000,
+                    )
+                    total = total ?: sample.totalBytes
+                    refused = sample.delivering < line.connections
+                    line.copy(
+                        mbps = sample.mbps.takeIf { it > 0f },
+                        delivering = sample.delivering,
+                        done = true,
+                    )
                 }
+                val needed = total?.let { bytes -> duration?.let { bytes * 8f / 1000f / it } }
                 _speedTest.update { test ->
                     test?.copy(
-                        needed = test.needed ?: needed,
+                        needed = needed,
                         lines = test.lines.mapIndexed { place, old ->
-                            if (place == index) old.copy(mbps = sample?.mbps, done = true) else old
+                            if (place == index) result else old
                         },
                     )
                 }
             }
-            val measured = _speedTest.value?.lines.orEmpty()
-            val used = measured.firstOrNull { it.agent == PlaybackMeter.userAgent }?.mbps ?: 0f
-            val best = measured.maxByOrNull { it.mbps ?: 0f }?.takeIf { (it.mbps ?: 0f) > 0f }
-            // A small lead is only chance.
-            if (best != null && (best.mbps ?: 0f) > used * 1.25f) {
-                PlaybackMeter.userAgent = best.agent
-                preferences.edit { putString(KEY_AGENT, best.agent) }
-            }
-            _speedTest.update { test ->
-                test?.copy(
-                    running = false,
-                    chosen = measured.firstOrNull { it.agent == PlaybackMeter.userAgent }?.name,
-                )
-            }
+            _speedTest.update { it?.copy(running = false) }
         }
     }
 
@@ -1521,8 +1521,7 @@ class TvLibraryViewModel @Inject constructor(
         const val APP_BASE = "https://github.com/deymissonrodrigues/M3UAndroid/releases/download/tv/"
         const val KEY_AGENT = "player-agent"
         const val INTERNET_TEST = "https://speed.cloudflare.com/__down?bytes=100000000"
-        const val BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+        val SPEED_ROUNDS = listOf(1, 2, 4)
         const val KEY_RESUME = "resume:"
         const val KEY_SERIES_COPY = "series-copy:"
         const val KEY_WEATHER_FIXED = "weather-fixed"

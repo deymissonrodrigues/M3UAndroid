@@ -271,15 +271,20 @@
     <string name="tv_player_stall">Arriving: %1$.1f Mbps · Ahead: %2$.0f s · Free memory: %3$d MB</string>
     <string name="tv_player_stall_last">Stops: %1$d alone, %2$d after a jump. Last: %3$s</string>
     <string name="tv_speed_title">Speed test</string>
-    <string name="tv_speed_own">This app</string>
-    <string name="tv_speed_browser">Browser</string>
     <string name="tv_speed_internet">Your internet: %1$.0f Mbps</string>
     <string name="tv_speed_needed">This film needs %1$.1f Mbps</string>
     <string name="tv_speed_value">%1$.1f Mbps</string>
     <string name="tv_speed_refused">refused</string>
-    <string name="tv_speed_none">The server answered none of the tests. Try again soon.</string>
-    <string name="tv_speed_good">Fast enough. The app will ask for films as: %1$s.</string>
-    <string name="tv_speed_using">The app will ask for films as: %1$s.</string>
-    <string name="tv_speed_slow">The server never reached the speed this film needs.</string>
+    <string name="tv_speed_none">The server stopped answering, so the test could not finish. Try again soon.</string>
+    <plurals name="tv_speed_connections">
+        <item quantity="one">%d connection</item>
+        <item quantity="other">%d connections</item>
+    </plurals>
+    <string name="tv_speed_skipped">not tested</string>
+    <string name="tv_speed_partial">%1$.1f Mbps (%2$d of %3$d)</string>
+    <string name="tv_speed_enough">One connection is already enough for this film right now.</string>
+    <string name="tv_speed_faster">More connections add up. Films still play over one connection for now.</string>
+    <string name="tv_speed_same">More connections did not make it faster. The limit is the server or your plan.</string>
+    <string name="tv_speed_limited">The server did not keep every connection open. Your plan may not allow more than one.</string>
     <string name="tv_speed_back">Back to the film</string>
 </resources>

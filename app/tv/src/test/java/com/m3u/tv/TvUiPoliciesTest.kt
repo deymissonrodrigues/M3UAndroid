@@ -517,4 +517,32 @@ class TvUiPoliciesTest {
         trusted = trusted,
         canClearData = canClearData,
     )
+
+    @Test
+    fun `speed rounds never read the same part of the film`() {
+        listOf(null, 200_000_000L).forEach { total ->
+            val offsets = listOf(1, 2, 4).flatMap { tvSpeedOffsets(it, total) }
+            assertEquals(7, offsets.distinct().size)
+            assertTrue(offsets.all { it > 0 && (total == null || it < total) })
+        }
+    }
+
+    @Test
+    fun `speed verdict tells a real gain from chance and from a refusal`() {
+        fun verdict(one: Float?, two: TvSpeedLine, needed: Float? = 15f) = tvSpeedVerdict(
+            TvSpeedTest(
+                lines = listOf(TvSpeedLine(1, one, if (one == null) 0 else 1, done = true), two),
+                needed = needed,
+                running = false,
+            )
+        )
+        assertEquals(TvSpeedVerdict.FASTER, verdict(3.6f, TvSpeedLine(2, 7.1f, 2, done = true)))
+        assertEquals(TvSpeedVerdict.SAME, verdict(3.6f, TvSpeedLine(2, 3.9f, 2, done = true)))
+        assertEquals(TvSpeedVerdict.REFUSED, verdict(3.6f, TvSpeedLine(2, 3.5f, 1, done = true)))
+        assertEquals(TvSpeedVerdict.ENOUGH, verdict(20f, TvSpeedLine(2, 40f, 2, done = true)))
+        assertEquals(
+            TvSpeedVerdict.NOTHING,
+            verdict(null, TvSpeedLine(2, done = true, skipped = true)),
+        )
+    }
 }
