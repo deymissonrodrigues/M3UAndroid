@@ -5,7 +5,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +63,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1362,6 +1366,7 @@ fun TvInput(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvDetailsScreen(
     title: TvTitle,
@@ -1409,8 +1414,23 @@ fun TvDetailsScreen(
     LaunchedEffect(arrival) { arrival.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
     val follows = Modifier.graphicsLayer { alpha = ((arrival.value - 0.4f) / 0.6f).coerceIn(0f, 1f) }
 
+    val page = rememberLazyListState()
+    val scrolling = LocalBringIntoViewSpec.current
+    val onActions = remember { mutableStateOf(false) }
+    // The buttons belong to the top of the page: focusing them must not push the title away.
+    val keepTop = remember(page, scrolling) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+                if (onActions.value && page.firstVisibleItemIndex == 0) {
+                    -page.firstVisibleItemScrollOffset.toFloat()
+                } else {
+                    scrolling.calculateScrollDistance(offset, size, containerSize)
+                }
+        }
+    }
     // One long page: going down to the episodes leaves the whole screen to them.
-    LazyColumn(
+    CompositionLocalProvider(LocalBringIntoViewSpec provides keepTop) { LazyColumn(
+        state = page,
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(top = 56.dp, bottom = 40.dp),
         modifier = Modifier.fillMaxSize()
@@ -1446,6 +1466,7 @@ fun TvDetailsScreen(
                 modifier = Modifier
                     .padding(start = 48.dp)
                     .then(follows)
+                    .onFocusChanged { onActions.value = it.hasFocus }
                     .focusGroup()
             ) {
                 if (!series) {
@@ -1567,7 +1588,7 @@ fun TvDetailsScreen(
                 )
             }
         }
-    }
+    } }
 }
 
 @Composable
