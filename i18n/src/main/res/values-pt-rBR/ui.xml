@@ -271,15 +271,20 @@
     <string name="tv_player_stall">Chegando: %1$.1f Mbps · Reserva: %2$.0f s · Memória livre: %3$d MB</string>
     <string name="tv_player_stall_last">Travadas: %1$d sozinhas, %2$d ao pular. Última: %3$s</string>
     <string name="tv_speed_title">Teste de velocidade</string>
-    <string name="tv_speed_own">Nosso app</string>
-    <string name="tv_speed_browser">Navegador</string>
     <string name="tv_speed_internet">Sua internet: %1$.0f Mbps</string>
     <string name="tv_speed_needed">Este filme precisa de %1$.1f Mbps</string>
     <string name="tv_speed_value">%1$.1f Mbps</string>
     <string name="tv_speed_refused">recusado</string>
-    <string name="tv_speed_none">O servidor não respondeu a nenhum teste. Tente de novo daqui a pouco.</string>
-    <string name="tv_speed_good">Velocidade suficiente. O app vai pedir os filmes como: %1$s.</string>
-    <string name="tv_speed_using">O app vai pedir os filmes como: %1$s.</string>
-    <string name="tv_speed_slow">De nenhum jeito o servidor chegou à velocidade que este filme precisa.</string>
+    <string name="tv_speed_none">O servidor parou de responder e o teste não terminou. Tente de novo daqui a pouco.</string>
+    <plurals name="tv_speed_connections">
+        <item quantity="one">%d conexão</item>
+        <item quantity="other">%d conexões</item>
+    </plurals>
+    <string name="tv_speed_skipped">não testado</string>
+    <string name="tv_speed_partial">%1$.1f Mbps (%2$d de %3$d)</string>
+    <string name="tv_speed_enough">Uma conexão já basta para este filme agora.</string>
+    <string name="tv_speed_faster">Mais conexões somam velocidade. Por enquanto, os filmes continuam usando uma só.</string>
+    <string name="tv_speed_same">Mais conexões não aumentaram a velocidade. O limite é do servidor ou do seu plano.</string>
+    <string name="tv_speed_limited">O servidor não manteve todas as conexões abertas. Seu plano pode não aceitar mais de uma.</string>
     <string name="tv_speed_back">Continuar o filme</string>
 </resources>
