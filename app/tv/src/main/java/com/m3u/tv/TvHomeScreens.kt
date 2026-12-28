@@ -1,6 +1,8 @@
 package com.m3u.tv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
@@ -71,6 +75,7 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -90,6 +95,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Text
 import com.m3u.data.repository.discover.GuideEntry
 import coil.compose.AsyncImage
@@ -581,7 +587,10 @@ fun TvTitleSummary(
     hint: String?,
     modifier: Modifier = Modifier,
     note: String? = null,
+    /** The text is on its way, so its place is kept. */
+    loading: Boolean = false,
 ) {
+    val waited = remember(title.key) { loading }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
         Text(
             text = title.name,
@@ -621,8 +630,16 @@ fun TvTitleSummary(
                 fontFamily = TvFonts.Body,
                 maxLines = if (note == null) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 500.dp),
+                modifier = Modifier
+                    .widthIn(max = 500.dp)
+                    .then(if (waited) Modifier.tvFadeIn() else Modifier),
             )
+        }
+        if (loading && details?.plot == null) {
+            val pulse = rememberTvPulse()
+            listOf(480.dp, 450.dp, 300.dp).forEach { width ->
+                TvGhost(Modifier.width(width).height(13.dp), pulse, RoundedCornerShape(6.dp))
+            }
         }
         hint?.let { TvMeta(it, TvColors.TextSecondary) }
     }
@@ -641,13 +658,24 @@ private fun TvMeta(text: String, color: Color) {
     )
 }
 
+private const val WAITING_COVERS = 7
+
 /** Always says what is going on and how much is left, never just a sentence. */
 @Composable
 fun TvWaiting(state: TvLibraryState) {
     val sync = state.sync
     if (sync != null || !state.organized) {
-        Box(Modifier.fillMaxSize().padding(48.dp), contentAlignment = Alignment.Center) {
-            TvSyncStatus(sync ?: TvSync(TvSyncStage.ORGANIZING, 0), compact = false)
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TvSyncStatus(sync ?: TvSync(TvSyncStage.ORGANIZING, 0), compact = false)
+            }
+            // Where the covers will be. They stand still: the bar above already tells it is alive.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(start = 48.dp, bottom = 32.dp),
+            ) {
+                repeat(WAITING_COVERS) { TvGhost(Modifier.weight(1f).height(162.dp)) }
+            }
         }
     } else {
         TvCenteredMessage(stringResource(string.tv_empty_section))
@@ -1375,6 +1403,12 @@ fun TvDetailsScreen(
         if (detailsLoaded && season != null) onSeason(season)
     }
 
+    // The poster comes from the card that was opened, and the rest shows up as it lands.
+    val from = remember(title.key) { TvPosterFlight.land(title.key) }
+    val arrival = remember(title.key) { Animatable(if (from == null) 1f else 0f) }
+    LaunchedEffect(arrival) { arrival.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
+    val follows = Modifier.graphicsLayer { alpha = ((arrival.value - 0.4f) / 0.6f).coerceIn(0f, 1f) }
+
     // One long page: going down to the episodes leaves the whole screen to them.
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1382,18 +1416,36 @@ fun TvDetailsScreen(
         modifier = Modifier.fillMaxSize()
     ) {
         item(key = "summary") {
-            TvTitleSummary(
-                title = title,
-                details = details,
-                hint = details?.cast?.takeIf { !series },
-                modifier = Modifier.padding(start = 48.dp).widthIn(max = 620.dp),
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                modifier = Modifier.padding(start = 48.dp),
+            ) {
+                // The copies may change places while this is open; the poster stays the same.
+                val cover = remember(title.key) { title.cover }
+                if (!cover.isNullOrBlank()) {
+                    TvDetailsPoster(
+                        cover = cover,
+                        modifier = Modifier
+                            .zIndex(1f)
+                            .size(width = 120.dp, height = 180.dp)
+                            .tvFlyFrom(from) { arrival.value },
+                    )
+                }
+                TvTitleSummary(
+                    title = title,
+                    details = details,
+                    hint = details?.cast?.takeIf { !series },
+                    loading = details == null && !detailsLoaded,
+                    modifier = Modifier.widthIn(max = 620.dp).then(follows),
+                )
+            }
         }
         item(key = "actions") {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
                     .padding(start = 48.dp)
+                    .then(follows)
                     .focusGroup()
             ) {
                 if (!series) {
@@ -1423,7 +1475,10 @@ fun TvDetailsScreen(
         }
         if (title.versions.size > 1) {
             item(key = "versions") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = follows,
+                ) {
                     TvRowTitle(stringResource(string.tv_versions), Modifier.padding(start = 48.dp, top = 6.dp))
                     val dubbed = stringResource(string.tv_version_dubbed)
                     val subtitled = stringResource(string.tv_version_subtitled)
@@ -1460,8 +1515,21 @@ fun TvDetailsScreen(
                     color = TvColors.TextSecondary,
                     fontSize = 16.sp,
                     fontFamily = TvFonts.Body,
-                    modifier = Modifier.padding(start = 48.dp),
+                    modifier = Modifier.padding(start = 48.dp).then(follows),
                 )
+            }
+            if (!detailsLoaded) {
+                item(key = "ghosts") {
+                    val pulse = rememberTvPulse()
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(start = 48.dp).then(follows),
+                    ) {
+                        repeat(2) {
+                            TvGhost(Modifier.fillMaxWidth(0.72f).height(106.dp), pulse)
+                        }
+                    }
+                }
             }
         }
         if (series && episodes.isNotEmpty()) {
@@ -1499,6 +1567,32 @@ fun TvDetailsScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TvDetailsPoster(cover: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(TvColors.Surface),
+    ) {
+        Icon(Icons.Rounded.Movie, null, tint = TvColors.TextMuted)
+        AsyncImage(
+            model = remember(cover) {
+                ImageRequest.Builder(context)
+                    .data(cover)
+                    // The card's own picture is there from the first frame of the way.
+                    .placeholderMemoryCacheKey(cover)
+                    .crossfade(false)
+                    .build()
+            },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

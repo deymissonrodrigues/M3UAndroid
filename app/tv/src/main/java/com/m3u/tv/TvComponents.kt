@@ -34,13 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -104,19 +103,20 @@ fun FocusFrame(
 ) {
     var focused by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    // Read only while drawing, so growing never composes the content again.
+    val scale = animateFloatAsState(
         targetValue = if (focused && enabled) focusedScale else 1f,
+        animationSpec = FocusSpring,
         label = "tv-focus-scale"
     )
     Box(
         modifier = modifier
             .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
-            .shadow(
-                elevation = if (focused && enabled) 18.dp else 0.dp,
-                shape = shape,
-                clip = false
-            )
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+            .tvFocusShadow(focused && enabled, shape)
             .clip(shape)
             .background(
                 when {

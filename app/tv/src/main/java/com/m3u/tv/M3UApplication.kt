@@ -43,6 +43,8 @@ class M3UApplication : Application(), Configuration.Provider, ImageLoaderFactory
                 .maxSizeBytes(200L * 1024 * 1024)
                 .build()
         }
+        // Only what had to be fetched fades in; pictures still in memory show at once.
+        .crossfade(180)
         .build()
 
     override val workManagerConfiguration: Configuration by lazy {
