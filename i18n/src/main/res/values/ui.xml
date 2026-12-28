@@ -287,4 +287,12 @@
     <string name="tv_speed_same">More connections did not make it faster. The limit is the server or your plan.</string>
     <string name="tv_speed_limited">The server did not keep every connection open. Your plan may not allow more than one.</string>
     <string name="tv_speed_back">Back to the film</string>
+    <string name="tv_voice_title">Voice and picture</string>
+    <string name="tv_voice_waits">Picture held back %1$d ms</string>
+    <string name="tv_voice_ahead">Picture moved ahead %1$d ms</string>
+    <string name="tv_voice_none">No adjustment</string>
+    <string name="tv_voice_late">Voice comes after the mouth</string>
+    <string name="tv_voice_early">Voice comes before the mouth</string>
+    <string name="tv_voice_reset">Reset</string>
+    <string name="tv_voice_dropped">skipped frames: %1$d</string>
 </resources>

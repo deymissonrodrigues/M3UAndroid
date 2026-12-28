@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.m3u.data.service.PlaybackMeter
+import com.m3u.data.service.PlaybackSync
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -80,6 +81,7 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -139,7 +141,7 @@ private const val SCRUB_HELD = 1_500L
 /** Shorter waits, such as the ones after a jump, pass without a message. */
 private const val STALL_PATIENCE = 800L
 private const val SCRUB_LINGER = 1_400L
-private const val FIRST_FRAME_PATIENCE = 800L
+private const val FIRST_FRAME_PATIENCE = 400L
 
 /** Holding the arrow repeats about twenty times a second; one jump in four keeps it readable. */
 private const val SCRUB_EVERY = 4
@@ -200,6 +202,19 @@ fun TvPlayerScreen(
         mutableStateOf(
             TvVideoSize.entries.getOrElse(preferences.getInt("size", 0)) { TvVideoSize.AUTO }
         )
+    }
+    // Belongs to this TV and its speakers, so it is kept for every film and channel.
+    var pictureDelay by remember {
+        val kept = preferences.getInt("picture-delay", 0)
+        PlaybackSync.pictureDelay = kept
+        mutableIntStateOf(kept)
+    }
+    var showSync by remember { mutableStateOf(false) }
+    var dropped by remember(sourceKey) { mutableIntStateOf(0) }
+    fun delayPicture(millis: Int) {
+        PlaybackSync.pictureDelay = millis
+        pictureDelay = PlaybackSync.pictureDelay
+        preferences.edit { putInt("picture-delay", pictureDelay) }
     }
     val failed = error != null && playbackState == Player.STATE_IDLE
     val opening = !failed &&
@@ -267,6 +282,7 @@ fun TvPlayerScreen(
     var lastStall by remember(playback.title.key) { mutableStateOf<String?>(null) }
     val measures = stringResource(string.tv_player_stall, speed, ahead / 1000f, freeMemory)
     val latestMeasures by rememberUpdatedState(measures)
+    val latestDropped by rememberUpdatedState<(Int) -> Unit> { dropped += it }
     DisposableEffect(player) {
         val source = player as? ExoPlayer
         val listener = object : AnalyticsListener {
@@ -277,6 +293,14 @@ fun TvPlayerScreen(
                 initializationDurationMs: Long,
             ) {
                 decoder = decoderName
+            }
+
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long,
+            ) {
+                latestDropped(droppedFrames)
             }
         }
         decoder = null
@@ -523,7 +547,8 @@ fun TvPlayerScreen(
         AnimatedVisibility(
             visible = covered,
             enter = EnterTransition.None,
-            exit = fadeOut(tween(350)),
+            // Short, because the voices are already heard by now.
+            exit = fadeOut(tween(120)),
         ) {
             TvImmersiveBackdrop(art)
         }
@@ -777,7 +802,10 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.VideoLibrary,
                             label = stringResource(string.tv_player_episodes),
                             active = showEpisodes,
-                            onClick = { showEpisodes = !showEpisodes },
+                            onClick = {
+                                showEpisodes = !showEpisodes
+                                showSync = false
+                            },
                         )
                     }
                     val audio = tracks.options(C.TRACK_TYPE_AUDIO)
@@ -827,6 +855,15 @@ fun TvPlayerScreen(
                         },
                     )
                     TvPlayerButton(
+                        icon = Icons.Rounded.Sync,
+                        label = stringResource(string.tv_voice_title),
+                        active = showSync || pictureDelay != 0,
+                        onClick = {
+                            showSync = !showSync
+                            showEpisodes = false
+                        },
+                    )
+                    TvPlayerButton(
                         icon = Icons.Rounded.Bedtime,
                         label = if (sleep == null) {
                             stringResource(string.tv_player_sleep_off)
@@ -852,6 +889,24 @@ fun TvPlayerScreen(
                         onClick = onFavorite,
                     )
                 }
+                if (showSync) {
+                    val sound = tracks.groups
+                        .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                        ?.let { group ->
+                            (0 until group.length).firstOrNull(group::isTrackSelected)
+                                ?.let(group::getTrackFormat)
+                        }
+                    TvSyncRow(
+                        pictureDelay = pictureDelay,
+                        facts = listOfNotNull(
+                            decoder,
+                            sound?.sampleMimeType?.removePrefix("audio/"),
+                            sound?.channelCount?.takeIf { it > 0 }?.let { "$it ch" },
+                            stringResource(string.tv_voice_dropped, dropped),
+                        ).joinToString(" · "),
+                        onChange = ::delayPicture,
+                    )
+                }
                 if (playback.episodes.size > 1 && showEpisodes) {
                     val index = playback.episodes.indexOfFirst { it.id == playback.episode?.id }
                     LazyRow(
@@ -872,6 +927,59 @@ fun TvPlayerScreen(
                 }
             }
         }
+    }
+}
+
+/** Said the way it is noticed: is the voice before or after the mouth? */
+@Composable
+private fun TvSyncRow(pictureDelay: Int, facts: String, onChange: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = when {
+                pictureDelay > 0 -> stringResource(string.tv_voice_waits, pictureDelay)
+                pictureDelay < 0 -> stringResource(string.tv_voice_ahead, -pictureDelay)
+                else -> stringResource(string.tv_voice_none)
+            } + "  ·  " + facts,
+            color = TvColors.TextSecondary,
+            fontSize = 13.sp,
+            fontFamily = TvFonts.Body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.focusGroup(),
+        ) {
+            TvSyncChoice(stringResource(string.tv_voice_late)) {
+                onChange(pictureDelay + PlaybackSync.STEP)
+            }
+            TvSyncChoice(stringResource(string.tv_voice_early)) {
+                onChange(pictureDelay - PlaybackSync.STEP)
+            }
+            TvSyncChoice(stringResource(string.tv_voice_reset)) { onChange(0) }
+        }
+    }
+}
+
+@Composable
+private fun TvSyncChoice(text: String, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    TvPlainFocus(
+        onClick = onClick,
+        label = text,
+        onFocusChange = { focused = it },
+        shape = RoundedCornerShape(20.dp),
+        background = if (focused) Color.White else Color.White.copy(alpha = 0.14f),
+    ) {
+        Text(
+            text = text,
+            color = if (focused) Color.Black else Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = TvFonts.Body,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+        )
     }
 }
 
