@@ -286,7 +286,7 @@ class TvLibraryViewModel @Inject constructor(
                 latestMovies = saved.latestMovies,
                 latestSeries = saved.latestSeries,
                 trending = saved.trending,
-                local = saved.local,
+                local = saved.local.forEdition(),
                 recent = saved.recent,
                 charts = saved.charts,
                 slides = saved.slides,
@@ -440,6 +440,7 @@ class TvLibraryViewModel @Inject constructor(
         }
         // Insertion order is the provider's own order, which is what people expect for channels.
         val live = liveTitles(items.filter { it.kind == TvKind.LIVE }.sortedBy { it.id })
+            .forEdition()
         val movies = groupTitles(items.filter { it.kind == TvKind.MOVIE }).dubbedFirst()
         organizing(90)
         val series = groupTitles(items.filter { it.kind == TvKind.SERIES }).dubbedFirst()
@@ -459,6 +460,9 @@ class TvLibraryViewModel @Inject constructor(
         arrangeHome()
         _state.update { it.copy(organized = true, homeReady = true, sync = null) }
     }
+
+    private fun List<TvTitle>.forEdition(): List<TvTitle> =
+        if (BuildConfig.HD_ONLY) mapNotNull(TvTitle::withinHd) else this
 
     private fun List<TvTitle>.dubbedFirst(): List<TvTitle> =
         partition { !it.best.subtitled }.let { (dubbed, subtitled) -> dubbed + subtitled }
@@ -1029,7 +1033,15 @@ class TvLibraryViewModel @Inject constructor(
         val current = _playback.value
         if (current?.preview == true && current.title.key == title.key) return
         // Moving on silences the channel left behind, and only stopping opens the next one.
-        if (current != null) stop() else playJob?.cancel()
+        when {
+            current == null -> playJob?.cancel()
+            current.preview -> {
+                playJob?.cancel()
+                _playback.value = null
+                playerManager.halt()
+            }
+            else -> stop()
+        }
         playJob = viewModelScope.launch {
             delay(PREVIEW_DELAY)
             begin(TvPlayback(title, title.best, queue = queue, preview = true), rank = false)
@@ -1043,8 +1055,14 @@ class TvLibraryViewModel @Inject constructor(
     private fun launchPlayback(playback: TvPlayback, rank: Boolean, startAt: Long? = null) {
         playJob?.cancel()
         watchJob?.cancel()
+        val zapping = playback.title.kind == TvKind.LIVE && _playback.value != null
         _playback.value = playback
-        playJob = viewModelScope.launch { begin(playback, rank, startAt) }
+        if (zapping) playerManager.halt()
+        playJob = viewModelScope.launch {
+            // Several quick presses open only the last channel, once the decoder is free again.
+            if (zapping) delay(ZAP_SETTLE)
+            begin(playback, rank, startAt)
+        }
     }
 
     private suspend fun begin(playback: TvPlayback, rank: Boolean, startAt: Long? = null) {
@@ -1464,7 +1482,7 @@ class TvLibraryViewModel @Inject constructor(
     fun checkApp(asked: Boolean) {
         if (updateJob?.isActive == true) return
         updateJob = viewModelScope.launch {
-            val release = discoverRepository.latestApp(APP_BASE + "tv.json")
+            val release = discoverRepository.latestApp(APP_BASE + BuildConfig.UPDATE_FILE + ".json")
             when {
                 release != null && release.code > BuildConfig.VERSION_CODE ->
                     _state.update { it.copy(update = TvAppUpdate(release)) }
@@ -1497,7 +1515,7 @@ class TvLibraryViewModel @Inject constructor(
             show(TvAppUpdate(update.release, percent = 0))
             val file = File(context.cacheDir, "update/tv.apk")
             val complete = discoverRepository.download(
-                url = APP_BASE + "tv.apk",
+                url = APP_BASE + BuildConfig.UPDATE_FILE + ".apk",
                 target = file,
                 sha256 = update.release.sha256,
                 onProgress = { show(TvAppUpdate(update.release, percent = it)) },
@@ -1549,7 +1567,8 @@ class TvLibraryViewModel @Inject constructor(
         const val KEY_TOTAL = "last-total"
         const val KEY_FINGERPRINT = "fingerprint:"
         const val KEY_UPDATE_ON_OPEN = "update-on-open"
-        const val PREVIEW_DELAY = 1_200L
+        const val PREVIEW_DELAY = 800L
+        const val ZAP_SETTLE = 300L
         const val RANK_PATIENCE = 3_000L
         const val DOWNLOAD_SHARE = 55
         const val SAVE_SHARE = 45

@@ -8,6 +8,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.m3u.data.service.PlaybackLimits
 import com.m3u.data.worker.ExtensionPluginBootstrapWorker
 import com.m3u.data.worker.PersistedUriPermissionCleanupWorker
 import com.m3u.data.worker.ProviderCredentialRecoveryWorker
@@ -23,6 +24,7 @@ class M3UApplication : Application(), Configuration.Provider, ImageLoaderFactory
 
     override fun onCreate() {
         super.onCreate()
+        PlaybackLimits.hdChannels = BuildConfig.HD_ONLY
         initializePersistedUriPermissionLeases(this)
         PersistedUriPermissionCleanupWorker.enqueueRecovery(
             WorkManager.getInstance(this)

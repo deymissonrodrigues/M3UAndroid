@@ -41,6 +41,12 @@ interface PlayerManager {
     )
     suspend fun replay()
     fun release()
+
+    /**
+     * Silences what is playing and frees its connection at once, without holding up the screen
+     * while the decoder closes. The next [play] or [release] does away with the player itself.
+     */
+    fun halt()
     fun clearCache()
     fun pauseOrContinue(value: Boolean)
     fun updateSpeed(race: Float)

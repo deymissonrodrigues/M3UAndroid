@@ -215,6 +215,18 @@ internal fun liveTitles(items: List<TvItem>): List<TvTitle> = items
         )
     }
 
+/**
+ * For the HD edition: opens in the best picture up to 1080p. A 4K copy goes last instead of away,
+ * because a favourite may be marked on it. Null when the channel only exists in 4K.
+ */
+internal fun TvTitle.withinHd(): TvTitle? {
+    if (kind != TvKind.LIVE) return this
+    val (uhd, lighter) = versions.partition { it.quality == TvQuality.UHD }
+    val best = lighter.firstOrNull() ?: return null
+    // The key stays, so what was remembered about the channel still finds it.
+    return if (uhd.isEmpty()) this else copy(name = best.name, versions = lighter + uhd)
+}
+
 private val GOIAS_STATION = Regex(
     "ANHANGUERA|SERRA DOURADA|BRASIL CENTRAL|\\bTBC\\b|\\bGOIANIA\\b|\\bGOIAS\\b|" +
         "\\bPUC TV\\b|\\bFONTE TV\\b|\\b(GLOBO|SBT|RECORD|BAND|REDE ?TV|CULTURA)\\b.*\\bGO\\b"

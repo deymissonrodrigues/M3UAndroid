@@ -118,8 +118,6 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
-import androidx.media3.ui.compose.PlayerSurface
-import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.tv.material3.Text
 import com.m3u.i18n.R.string
 import java.util.Locale
@@ -151,7 +149,8 @@ private const val STARTUP_BUFFER = 2_500L
 enum class TvVideoSize { AUTO, FILL, ZOOM, WIDE, CLASSIC }
 
 @Composable
-fun TvPlayerScreen(
+internal fun TvPlayerScreen(
+    stage: TvStage,
     playback: TvPlayback,
     error: PlaybackException?,
     guide: List<GuideEntry>?,
@@ -488,7 +487,6 @@ fun TvPlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) {
                     held = false
@@ -527,7 +525,7 @@ fun TvPlayerScreen(
             .focusable()
     ) {
         if (player != null) {
-            TvVideo(player, videoSize, size)
+            TvVideo(stage, videoSize, size)
             AndroidView(
                 factory = { SubtitleView(it).apply { setUserDefaultStyle() } },
                 update = { it.setCues(cues) },
@@ -1215,7 +1213,7 @@ private fun TvVersionPanel(
 
 /** The surface itself stretches to whatever box it gets, so the box carries the proportions. */
 @Composable
-private fun TvVideo(player: Player, videoSize: VideoSize, size: TvVideoSize) {
+private fun TvVideo(stage: TvStage, videoSize: VideoSize, size: TvVideoSize) {
     BoxWithConstraints(
         contentAlignment = Alignment.Center,
         modifier = Modifier.fillMaxSize().clipToBounds(),
@@ -1235,11 +1233,7 @@ private fun TvVideo(player: Player, videoSize: VideoSize, size: TvVideoSize) {
         val byWidth = (ratio >= screen) != (size == TvVideoSize.ZOOM)
         val width = if (byWidth) maxWidth else maxHeight * ratio
         val height = if (byWidth) maxWidth / ratio else maxHeight
-        PlayerSurface(
-            player = player,
-            surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-            modifier = Modifier.requiredSize(width, height),
-        )
+        Box(Modifier.requiredSize(width, height).tvStage(stage))
     }
 }
 
