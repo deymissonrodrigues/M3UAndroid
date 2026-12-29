@@ -10,6 +10,9 @@ plugins {
 
 val m3uMockServerUrl = providers.gradleProperty("m3uMockServerUrl").orElse("http://10.0.2.2:8080")
 
+// -PtvEdition=hd builds the lighter app, whose channels never open in 4K.
+val hdEdition = providers.gradleProperty("tvEdition").orNull == "hd"
+
 android {
     namespace = "com.m3u.tv"
     compileSdk = 37
@@ -17,8 +20,12 @@ android {
         applicationId = "com.m3u.tv"
         minSdk = 26
         targetSdk = 33
-        versionCode = 16
-        versionName = "3.5.2"
+        versionCode = 17
+        versionName = "3.6.0"
+        if (hdEdition) versionNameSuffix = "-HD"
+        buildConfigField("boolean", "HD_ONLY", hdEdition.toString())
+        // Each edition only ever updates to itself.
+        buildConfigField("String", "UPDATE_FILE", if (hdEdition) "\"tv-hd\"" else "\"tv\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["m3uMockServerUrl"] = m3uMockServerUrl.get()

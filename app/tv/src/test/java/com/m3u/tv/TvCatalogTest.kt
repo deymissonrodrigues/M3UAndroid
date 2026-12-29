@@ -129,6 +129,25 @@ class TvCatalogTest {
     }
 
     @Test
+    fun `the HD edition opens a channel in 1080p at most`() {
+        fun channel(title: String) = tvItem(
+            id = nextId++, title = title, category = "Canais", cover = null, relationId = null,
+            playlistUrl = "list", kind = TvKind.LIVE,
+        )
+        val (both, only, plain) = liveTitles(
+            listOf(channel("SBT 4K"), channel("SBT HD"), channel("SBT FHD"), channel("CINE 4K"), channel("BAND HD"))
+        )
+        val lighter = both.withinHd()!!
+        assertEquals("SBT FHD", lighter.name)
+        assertEquals(both.key, lighter.key)
+        assertEquals(listOf("SBT FHD", "SBT HD", "SBT 4K"), lighter.versions.map { it.name })
+        assertEquals(null, only.withinHd())
+        assertEquals(plain, plain.withinHd())
+        val film = groupTitles(listOf(movie("Duna 4K"), movie("Duna"))).single()
+        assertEquals(film, film.withinHd())
+    }
+
+    @Test
     fun `the highlight takes turns between kinds and never repeats a film`() {
         fun slide(kind: TvSlideKind, name: String) = TvSlide(kind, name)
         val mixed = mixSlides(

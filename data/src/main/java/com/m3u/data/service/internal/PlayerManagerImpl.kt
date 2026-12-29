@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.RenderersFactory
+import com.m3u.data.service.PlaybackLimits
 import com.m3u.data.service.PlaybackMeter
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -516,6 +517,31 @@ class PlayerManagerImpl @Inject constructor(
         releasePlayer()
     }
 
+    override fun halt() {
+        timber.d("halt")
+        val generation = providerSessionState.beginGeneration()
+        playbackStateEvent.value = PlaybackStateEvent(
+            generation = generation.value,
+            state = Player.STATE_IDLE,
+        )
+        closeProviderSessionAsync(
+            session = generation.detachedSession,
+            reason = ProviderPlaybackCloseReason.CHANNEL_CHANGED,
+        )
+        synchronized(playerLifecycleLock) {
+            // Without a generation, a retry still waiting its turn cannot start it again.
+            activePlayerGeneration = null
+            player.value?.let { activePlayer ->
+                activePlayerListener?.let(activePlayer::removeListener)
+                activePlayer.stop()
+            }
+            activePlayerListener = null
+            playbackState.value = Player.STATE_IDLE
+            isPlaying.value = false
+            playbackException.value = null
+        }
+    }
+
     private fun releasePlayer() {
         synchronized(playerLifecycleLock) {
             extractor = null
@@ -618,12 +644,13 @@ class PlayerManagerImpl @Inject constructor(
         mediaSourceFactory: MediaSource.Factory,
         tunneling: Boolean,
         ownDecoder: Boolean,
+        live: Boolean,
         listener: Player.Listener,
     ): ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(mediaSourceFactory)
         .setRenderersFactory(if (ownDecoder) ownRenderersFactory else renderersFactory)
-        .setTrackSelector(createTrackSelector(tunneling))
-        .setLoadControl(createLoadControl())
+        .setTrackSelector(createTrackSelector(tunneling, live))
+        .setLoadControl(if (live) createLiveLoadControl() else createLoadControl())
         .setHandleAudioBecomingNoisy(true)
         .build()
         .apply {
@@ -654,6 +681,7 @@ class PlayerManagerImpl @Inject constructor(
                         mediaSourceFactory = mediaSourceFactory,
                         tunneling = tunneling,
                         ownDecoder = ownDecoderGeneration == generation,
+                        live = "/live/" in chain.url,
                         listener = listener,
                     ).also { createdPlayer ->
                         timber.d("player instance updated")
@@ -723,7 +751,16 @@ class PlayerManagerImpl @Inject constructor(
             .build()
     }
 
-    private fun createTrackSelector(tunneling: Boolean): TrackSelector {
+    /**
+     * A channel arrives as it happens, so waiting for a long stretch only delays the picture, and
+     * there is no use for the memory a film takes.
+     */
+    private fun createLiveLoadControl(): LoadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(30_000, 60_000, 1_000, 4_000)
+        .setTargetBufferBytes(48 * 1024 * 1024)
+        .build()
+
+    private fun createTrackSelector(tunneling: Boolean, live: Boolean): TrackSelector {
         return DefaultTrackSelector(context).apply {
             setParameters(
                 buildUponParameters()
@@ -732,6 +769,9 @@ class PlayerManagerImpl @Inject constructor(
                     .setPreferredAudioLanguage(java.util.Locale.getDefault().language)
                     .setPreferredTextLanguage(java.util.Locale.getDefault().language)
                     .setSelectUndeterminedTextLanguage(true)
+                    .apply {
+                        if (live && PlaybackLimits.hdChannels) setMaxVideoSize(1920, 1080)
+                    }
             )
         }
     }

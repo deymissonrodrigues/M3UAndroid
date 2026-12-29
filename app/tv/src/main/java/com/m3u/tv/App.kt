@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
@@ -39,6 +40,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import androidx.tv.material3.Text
 import com.m3u.data.repository.discover.ContentDetails
 import com.m3u.data.tv.model.keyCode
@@ -78,6 +80,7 @@ fun App(
     val memory = remember { TvFocusMemory() }
     val tabs = remember { FocusRequester() }
     val screens = rememberSaveableStateHolder()
+    val stage = remember { TvStage() }
 
     val open: (TvTitle, List<TvTitle>) -> Unit = { title, queue ->
         if (title.kind == TvKind.LIVE) libraryViewModel.play(title, queue = queue) else opened = title
@@ -168,8 +171,18 @@ fun App(
     ) {
         val playing = playback
         val title = opened
+        if (playing != null && !playing.preview) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        }
+        TvStagePicture(
+            stage = stage,
+            player = player,
+            above = playing?.preview == true && playbackState != Player.STATE_IDLE,
+            waiting = playbackState == Player.STATE_BUFFERING,
+        )
         when {
             playing != null && !playing.preview -> TvPlayerScreen(
+                stage = stage,
                 error = playbackError,
                 guide = guide?.takeIf { it.first == playing.title.key }?.second,
                 art = TvBackdropArt(
@@ -312,9 +325,9 @@ fun App(
                                 onToggleUpdate = libraryViewModel::toggleUpdateOnOpen,
                                 live = {
                                     TvLiveScreen(
+                                        stage = stage,
                                         state = library,
                                         playback = playback,
-                                        player = player,
                                         playbackState = playbackState,
                                         guide = guide,
                                         memory = memory,

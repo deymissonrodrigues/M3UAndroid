@@ -104,8 +104,6 @@ import androidx.tv.material3.Text
 import com.m3u.data.repository.discover.GuideEntry
 import coil.compose.AsyncImage
 import androidx.tv.material3.Icon
-import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
-import androidx.media3.ui.compose.PlayerSurface
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
@@ -716,7 +714,10 @@ private fun tvFolders(
     fun byCategory(titles: List<TvTitle>): List<TvFolder> {
         val groups = LinkedHashMap<String, MutableList<TvTitle>>()
         titles.forEach { title ->
-            title.versions.mapTo(LinkedHashSet()) { it.category }.forEach { category ->
+            val shown = title.versions.filterNot {
+                BuildConfig.HD_ONLY && title.kind == TvKind.LIVE && it.quality == TvQuality.UHD
+            }
+            shown.mapTo(LinkedHashSet()) { it.category }.forEach { category ->
                 if (category.isNotBlank()) groups.getOrPut(category) { mutableListOf() } += title
             }
         }
@@ -734,7 +735,7 @@ private fun tvFolders(
             title.versions.any { it.id in favoriteIds }
         }),
         TvFolder("#4k", uhdName, all.filter { title ->
-            title.versions.any { it.quality == TvQuality.UHD }
+            !BuildConfig.HD_ONLY && title.versions.any { it.quality == TvQuality.UHD }
         }),
         TvFolder("#all", allName, all),
     ).filter { it.titles.isNotEmpty() || it.id == FAVORITE_FOLDER && all.isNotEmpty() } +
@@ -743,10 +744,10 @@ private fun tvFolders(
 
 /** Folders, channels and, on the right, the channel under focus already playing. */
 @Composable
-fun TvLiveScreen(
+internal fun TvLiveScreen(
+    stage: TvStage,
     state: TvLibraryState,
     playback: TvPlayback?,
-    player: androidx.media3.common.Player?,
     playbackState: Int,
     guide: Pair<String, List<GuideEntry>>?,
     memory: TvFocusMemory,
@@ -842,9 +843,9 @@ fun TvLiveScreen(
             }
         }
         TvPreviewPane(
+            stage = stage,
             title = current,
             playing = playback?.takeIf { it.preview && it.title.key == current?.key },
-            player = player,
             playbackState = playbackState,
             guide = guide?.takeIf { it.first == current?.key }?.second,
             modifier = Modifier
@@ -922,9 +923,9 @@ private fun TvChannelRow(
 
 @Composable
 private fun TvPreviewPane(
+    stage: TvStage,
     title: TvTitle?,
     playing: TvPlayback?,
-    player: androidx.media3.common.Player?,
     playbackState: Int,
     guide: List<GuideEntry>?,
     modifier: Modifier = Modifier,
@@ -936,14 +937,8 @@ private fun TvPreviewPane(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .background(Color.Black)
+                .tvStage(stage)
         ) {
-            if (playing != null && player != null) {
-                PlayerSurface(
-                    player = player,
-                    surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
             when {
                 title == null -> TvMeta(stringResource(string.tv_preview_hint), TvColors.TextSecondary)
                 // Until the picture comes, the channel's own logo says where one is.
