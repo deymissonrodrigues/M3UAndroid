@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.RenderersFactory
+import com.m3u.data.service.PictureWatch
 import com.m3u.data.service.PlaybackMeter
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -219,6 +220,7 @@ class PlayerManagerImpl @Inject constructor(
                 delay(1.seconds)
             }
         }
+        mainCoroutineScope.launch { watchPicture() }
     }
 
     override suspend fun play(
@@ -394,8 +396,14 @@ class PlayerManagerImpl @Inject constructor(
                 providerPlaybackAllowsCrossOrigin = providerPlaybackAllowsCrossOrigin,
             )
         }
+        // Looking for the frames by itself, the reader hands over interlaced channels in halves,
+        // and many video chips freeze on half a frame. Channels nearly always mark their frames.
         val extractorsFactory = DefaultExtractorsFactory().setTsExtractorFlags(
-            FLAG_ALLOW_NON_IDR_KEYFRAMES or FLAG_DETECT_ACCESS_UNITS
+            if (pictureModeOf(this.chain.url) == PictureMode.DEVICE) {
+                FLAG_ALLOW_NON_IDR_KEYFRAMES
+            } else {
+                FLAG_ALLOW_NON_IDR_KEYFRAMES or FLAG_DETECT_ACCESS_UNITS
+            }
         )
         val mediaExtractor = MediaExtractorCompat(extractorsFactory, dataSourceFactory)
         val mediaSourceFactory = when (mimeType) {
@@ -653,7 +661,8 @@ class PlayerManagerImpl @Inject constructor(
                     createPlayer(
                         mediaSourceFactory = mediaSourceFactory,
                         tunneling = tunneling,
-                        ownDecoder = ownDecoderGeneration == generation,
+                        ownDecoder = ownDecoderGeneration == generation ||
+                            pictureModeOf(chain.url) == PictureMode.OWN,
                         listener = listener,
                     ).also { createdPlayer ->
                         timber.d("player instance updated")
@@ -895,6 +904,11 @@ class PlayerManagerImpl @Inject constructor(
         ownDecoderGeneration = generation
         val failed = playerForGeneration(generation) ?: return false
         val position = failed.currentPosition.takeUnless { failed.isCurrentMediaItemLive } ?: 0L
+        startAgain(generation, failed, position)
+        return true
+    }
+
+    private fun startAgain(generation: Long, failed: ExoPlayer, position: Long) {
         mainCoroutineScope.launch {
             val accepted = providerSessionState.runIfCurrent(generation) {
                 synchronized(playerLifecycleLock) {
@@ -914,8 +928,65 @@ class PlayerManagerImpl @Inject constructor(
             tryPlay(generation = generation, applyContinueWatching = false)
             if (position > 0) playerForGeneration(generation)?.seekTo(position)
         }
-        return true
     }
+
+    /** What worked for each channel, so that coming back to it opens it right away. */
+    private val pictureModes = java.util.concurrent.ConcurrentHashMap<String, PictureMode>()
+
+    private fun pictureModeOf(url: String): PictureMode = pictureModes[url] ?: PictureMode.DEVICE
+
+    /** A live channel with sound and a frozen picture is opened again in another way. */
+    private suspend fun watchPicture() {
+        val watch = PictureWatch()
+        var watched: ExoPlayer? = null
+        var exhausted = -1L
+        while (true) {
+            delay(1.seconds)
+            val generation = synchronized(playerLifecycleLock) { activePlayerGeneration }
+            val current = generation?.let(::playerForGeneration)
+            val url = chain.url
+            if (
+                current == null || generation == null || generation == exhausted ||
+                !current.showsChannel(url)
+            ) {
+                watched = null
+                continue
+            }
+            val bytes = PlaybackMeter.bytes.get()
+            if (current !== watched) {
+                watched = current
+                watch.reset(bytes)
+            }
+            val stuck = watch.stuck(
+                playing = current.isPlaying,
+                visible = current.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
+                    current.surfaceSize.width != 0,
+                frames = current.videoDecoderCounters?.renderedOutputBufferCount ?: 0,
+                bytes = bytes,
+            )
+            if (!stuck) continue
+            watched = null
+            val hls = (chain as? MimetypeChain.Trying)?.mimetype == MimeTypes.APPLICATION_M3U8
+            val next = when (pictureModeOf(url)) {
+                PictureMode.DEVICE -> if (hls) PictureMode.OWN else PictureMode.DEVICE_SPLIT
+                PictureMode.DEVICE_SPLIT -> PictureMode.OWN
+                PictureMode.OWN -> null
+            }.takeUnless { ownDecoderGeneration == generation }
+            if (next == null) {
+                // Everything was tried. The next visit starts from the beginning.
+                pictureModes.remove(url)
+                exhausted = generation
+                continue
+            }
+            timber.w("The picture stopped, opening again as $next")
+            pictureModes[url] = next
+            startAgain(generation, current, position = 0L)
+        }
+    }
+
+    private fun Player.showsChannel(url: String): Boolean =
+        (isCurrentMediaItemLive || duration == C.TIME_UNSET) &&
+            "/movie/" !in url && "/series/" !in url
 
     private var retryGeneration = -1L
     private var retryCount = 0
@@ -1298,6 +1369,17 @@ fun VideoSize.toRect(): Rect {
 }
 
 private const val MAX_NETWORK_RETRIES = 2
+
+private enum class PictureMode {
+    /** The video chip, with the frames the way the channel marks them. */
+    DEVICE,
+
+    /** The video chip, for channels that do not mark where a frame begins. */
+    DEVICE_SPLIT,
+
+    /** The decoder that comes with the app. */
+    OWN,
+}
 
 private val DECODER_ERRORS = setOf(
     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
