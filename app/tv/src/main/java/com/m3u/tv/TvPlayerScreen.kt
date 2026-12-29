@@ -203,9 +203,10 @@ fun TvPlayerScreen(
             TvVideoSize.entries.getOrElse(preferences.getInt("size", 0)) { TvVideoSize.AUTO }
         )
     }
-    // Belongs to this TV and its speakers, so it is kept for every film and channel.
-    var pictureDelay by remember {
-        val kept = preferences.getInt("picture-delay", 0)
+    // Only some titles come out of step, so each one keeps its own and the others stay as they are.
+    val pictureDelayKey = "picture-delay:${playback.title.key}"
+    var pictureDelay by remember(pictureDelayKey) {
+        val kept = preferences.getInt(pictureDelayKey, 0)
         PlaybackSync.pictureDelay = kept
         mutableIntStateOf(kept)
     }
@@ -214,7 +215,9 @@ fun TvPlayerScreen(
     fun delayPicture(millis: Int) {
         PlaybackSync.pictureDelay = millis
         pictureDelay = PlaybackSync.pictureDelay
-        preferences.edit { putInt("picture-delay", pictureDelay) }
+        preferences.edit {
+            if (pictureDelay == 0) remove(pictureDelayKey) else putInt(pictureDelayKey, pictureDelay)
+        }
     }
     val failed = error != null && playbackState == Player.STATE_IDLE
     val opening = !failed &&
