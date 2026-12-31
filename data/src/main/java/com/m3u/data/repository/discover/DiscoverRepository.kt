@@ -319,32 +319,14 @@ class DiscoverRepository @Inject constructor(
         best
     }
 
-    /**
-     * Names, plots and stills of one season, by the episode numbers of the list. [listed] holds
-     * the episode numbers of all its seasons, for series that TMDB splits in another way.
-     */
+    /** Names, plots and stills of one season, by episode number. */
     suspend fun seasonEpisodes(
         apiKey: String,
         language: String,
         tmdbId: Int,
         season: Int,
-        listed: Map<Int, Set<Int>>,
     ): Map<Int, ContentEpisode>? = withContext(Dispatchers.IO) {
-        val show = tmdb(apiKey, language, "tv/$tmdbId")
-        val known = (show?.get("seasons") as? JsonArray).orEmpty().mapNotNull { element ->
-            val item = element as? JsonObject ?: return@mapNotNull null
-            val number = item.text("season_number")?.toIntOrNull() ?: return@mapNotNull null
-            number to (item.text("episode_count")?.toIntOrNull() ?: 0)
-        }.toMap()
-        val places = SeasonMatch.places(listed, known, season)
-            ?: return@withContext tmdbSeason(apiKey, language, tmdbId, season)
-                ?.associateBy { it.number }
-        val loaded = places.values.map { it.season }.distinct().associateWith { number ->
-            tmdbSeason(apiKey, language, tmdbId, number) ?: return@withContext null
-        }
-        places.mapNotNull { (number, place) ->
-            loaded[place.season]?.getOrNull(place.index)?.let { number to it }
-        }.toMap()
+        tmdbSeason(apiKey, language, tmdbId, season)?.associateBy { it.number }
     }
 
     /** One season as TMDB has it. Names nobody translated yet come in English. */

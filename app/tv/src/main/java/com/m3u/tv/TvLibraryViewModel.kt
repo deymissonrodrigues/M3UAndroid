@@ -35,6 +35,7 @@ import com.m3u.data.repository.discover.AccountCheck
 import com.m3u.data.repository.discover.AppRelease
 import com.m3u.data.repository.discover.ContentDetails
 import com.m3u.data.repository.discover.ContentEpisode
+import com.m3u.data.repository.discover.OriginalOrder
 import com.m3u.data.repository.discover.DiscoverRepository
 import com.m3u.data.repository.discover.LatestEntry
 import com.m3u.data.repository.discover.TrendingEntry
@@ -758,11 +759,12 @@ class TvLibraryViewModel @Inject constructor(
         _details.update { known ->
             val earlier = known[title.key]
             val loaded = fromServer ?: ContentDetails()
+            val tmdbId = fromTmdb?.tmdbId ?: loaded.tmdbId
             known + (title.key to loaded.copy(
-                tmdbId = fromTmdb?.tmdbId ?: loaded.tmdbId,
-                episodes = loaded.episodes.map {
+                tmdbId = tmdbId,
+                episodes = OriginalOrder.arrange(tmdbId, loaded.episodes.map {
                     it.copy(title = episodeName(it.title, title.name))
-                },
+                }),
                 plot = loaded.plot ?: earlier?.plot ?: fromTmdb?.plot,
                 genre = loaded.genre ?: earlier?.genre,
                 rating = loaded.rating ?: earlier?.rating ?: fromTmdb?.rating,
@@ -791,6 +793,8 @@ class TvLibraryViewModel @Inject constructor(
             ?.let { discoverRepository.details(item.playlistUrl, it) }
             ?.episodes
             .orEmpty()
+            .map { it.copy(title = episodeName(it.title, title.name)) }
+            .let { OriginalOrder.arrange(known?.tmdbId, it) }
         if (loaded.isEmpty()) {
             notify(com.m3u.i18n.R.string.tv_copy_empty)
             return false
@@ -799,7 +803,7 @@ class TvLibraryViewModel @Inject constructor(
         val episodes = loaded.map { episode ->
             val same = earlier[episode.season to episode.number]
             episode.copy(
-                title = episodeName(episode.title, title.name).ifBlank { same?.title.orEmpty() },
+                title = episode.title.ifBlank { same?.title.orEmpty() },
                 plot = episode.plot ?: same?.plot,
                 image = same?.image ?: episode.image,
                 minutes = episode.minutes ?: same?.minutes,
@@ -833,9 +837,6 @@ class TvLibraryViewModel @Inject constructor(
             language = Locale.getDefault().toLanguageTag(),
             tmdbId = tmdbId,
             season = season,
-            listed = details.value[title.key]?.episodes.orEmpty()
-                .groupBy({ it.season }, { it.number })
-                .mapValues { it.value.toSet() },
         ) ?: return
         loadedSeasons += mark
         _details.update { known ->
