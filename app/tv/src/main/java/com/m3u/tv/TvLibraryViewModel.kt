@@ -833,6 +833,9 @@ class TvLibraryViewModel @Inject constructor(
             language = Locale.getDefault().toLanguageTag(),
             tmdbId = tmdbId,
             season = season,
+            listed = details.value[title.key]?.episodes.orEmpty()
+                .groupBy({ it.season }, { it.number })
+                .mapValues { it.value.toSet() },
         ) ?: return
         loadedSeasons += mark
         _details.update { known ->

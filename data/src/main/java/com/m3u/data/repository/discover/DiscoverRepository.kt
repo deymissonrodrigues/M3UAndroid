@@ -319,28 +319,66 @@ class DiscoverRepository @Inject constructor(
         best
     }
 
-    /** Names, plots and stills of one season, by episode number. */
+    /**
+     * Names, plots and stills of one season, by the episode numbers of the list. [listed] holds
+     * the episode numbers of all its seasons, for series that TMDB splits in another way.
+     */
     suspend fun seasonEpisodes(
         apiKey: String,
         language: String,
         tmdbId: Int,
         season: Int,
+        listed: Map<Int, Set<Int>>,
     ): Map<Int, ContentEpisode>? = withContext(Dispatchers.IO) {
-        val root = tmdb(apiKey, language, "tv/$tmdbId/season/$season") ?: return@withContext null
-        (root["episodes"] as? JsonArray).orEmpty().mapNotNull { element ->
+        val show = tmdb(apiKey, language, "tv/$tmdbId")
+        val known = (show?.get("seasons") as? JsonArray).orEmpty().mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
-            val number = item.text("episode_number")?.toIntOrNull() ?: return@mapNotNull null
-            number to ContentEpisode(
-                id = item.text("id").orEmpty(),
-                season = season,
-                number = number,
-                title = item.text("name").orEmpty(),
-                extension = "",
-                plot = item.text("overview"),
-                image = item.text("still_path")?.let { TMDB_STILL + it },
-                minutes = item.text("runtime")?.toIntOrNull()?.takeIf { it > 0 },
-            )
+            val number = item.text("season_number")?.toIntOrNull() ?: return@mapNotNull null
+            number to (item.text("episode_count")?.toIntOrNull() ?: 0)
         }.toMap()
+        val places = SeasonMatch.places(listed, known, season)
+            ?: return@withContext tmdbSeason(apiKey, language, tmdbId, season)
+                ?.associateBy { it.number }
+        val loaded = places.values.map { it.season }.distinct().associateWith { number ->
+            tmdbSeason(apiKey, language, tmdbId, number) ?: return@withContext null
+        }
+        places.mapNotNull { (number, place) ->
+            loaded[place.season]?.getOrNull(place.index)?.let { number to it }
+        }.toMap()
+    }
+
+    /** One season as TMDB has it. Names nobody translated yet come in English. */
+    private fun tmdbSeason(
+        apiKey: String,
+        language: String,
+        tmdbId: Int,
+        season: Int,
+    ): List<ContentEpisode>? {
+        fun load(language: String): List<ContentEpisode>? {
+            val root = tmdb(apiKey, language, "tv/$tmdbId/season/$season") ?: return null
+            return (root["episodes"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val item = element as? JsonObject ?: return@mapNotNull null
+                ContentEpisode(
+                    id = item.text("id").orEmpty(),
+                    season = season,
+                    number = item.text("episode_number")?.toIntOrNull() ?: return@mapNotNull null,
+                    title = item.text("name").orEmpty(),
+                    extension = "",
+                    plot = item.text("overview"),
+                    image = item.text("still_path")?.let { TMDB_STILL + it },
+                    minutes = item.text("runtime")?.toIntOrNull()?.takeIf { it > 0 },
+                )
+            }.sortedBy { it.number }
+        }
+        fun ContentEpisode.unnamed() = title.isBlank() || UNNAMED_EPISODE.matches(title.trim())
+
+        val episodes = load(language) ?: return null
+        if (language.startsWith("en") || episodes.none { it.unnamed() }) return episodes
+        val english = load("en-US").orEmpty().associateBy { it.number }
+        return episodes.map { episode ->
+            val name = english[episode.number]?.takeUnless { it.unnamed() }?.title
+            if (episode.unnamed() && name != null) episode.copy(title = name) else episode
+        }
     }
 
     private fun tmdb(
@@ -797,6 +835,7 @@ private fun JsonObject.year(): String? =
     text("releasedate", "releaseDate", "release_date", "first_air_date", "year")
         ?.let { YEAR.find(it)?.value }
 
+private val UNNAMED_EPISODE = Regex("(epis[oó]dio|episode)\\s*\\d+", RegexOption.IGNORE_CASE)
 private val YEAR = Regex("(19|20)\\d{2}")
 
 private fun String?.rounded(): Int? = this?.toDoubleOrNull()?.let { Math.round(it).toInt() }
